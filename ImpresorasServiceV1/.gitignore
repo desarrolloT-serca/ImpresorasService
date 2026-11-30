@@ -52,3 +52,6 @@ templates/
 
 # Conexion a la base de datos (Api, Worker y scripts). Ver .env.example
 /.env
+
+# Informes del banco de pruebas del Worker (scripts/banco)
+banco-*.json

@@ -10,6 +10,27 @@ public sealed class PrintExecutionOptions
     /// <summary>Tamaño del lote por ciclo.</summary>
     public int BatchSize { get; set; } = 10;
 
+    /// <summary>
+    /// Impresoras a las que se envía a la vez, cada una por su carril (ERP_SERCA docs/impresion/c_88
+    /// §7): una impresora lenta o colgada no frena a las demás. 1 = de una en una, como antes.
+    /// </summary>
+    public int MaxImpresorasALaVez { get; set; } = 16;
+
+    /// <summary>
+    /// Plazo del envío por IP (Print-Job). El más lento medido tardó 5,3 s (c_88 §7): pasado esto, la
+    /// impresora está colgada y se pausa en vez de retener su carril los 120 s de <c>TimeoutSeconds</c>.
+    /// </summary>
+    public int IppEnvioTimeoutSeconds { get; set; } = 30;
+
+    /// <summary>
+    /// Cortacircuitos (c_88 §7): si la impresora no responde, sus trabajos esperan esto sin gastar
+    /// intentos y luego uno vuelve a probar.
+    /// </summary>
+    public int PausaImpresoraSeconds { get; set; } = 60;
+
+    /// <summary>Lo que espera un trabajo a una impresora que no responde antes de quedar en Error.</summary>
+    public int MaxEsperaImpresoraMinutes { get; set; } = 60;
+
     /// <summary>Timeout por intento de impresión en segundos.</summary>
     public int TimeoutSeconds { get; set; } = 120;
 

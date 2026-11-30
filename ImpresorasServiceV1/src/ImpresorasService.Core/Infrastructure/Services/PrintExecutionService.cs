@@ -48,7 +48,11 @@ public sealed class PrintExecutionService : IPrintExecutionService
         _ipp = ipp;
     }
 
-    public async Task<int> ExecuteBatchAsync(int batchSize, CancellationToken cancellationToken = default)
+    public async Task<int> ExecuteBatchAsync(int batchSize, CancellationToken cancellationToken = default) =>
+        await ProcesarAsync(await ElegiblesAsync(batchSize, [], cancellationToken), cancellationToken);
+
+    public async Task<List<TrabajoElegible>> ElegiblesAsync(
+        int batchSize, IReadOnlyCollection<int> ocupadas, CancellationToken cancellationToken = default)
     {
         var now = _timeProvider.GetUtcNow();
         // "Printing" con más antigüedad que el timeout + buffer es un envío que quedó sin resolver.
@@ -67,22 +71,21 @@ public sealed class PrintExecutionService : IPrintExecutionService
                 || (j.Status == PrintJobStatus.RetryScheduled && j.NextRetryAtUtc != null && j.NextRetryAtUtc <= now)
                 || (j.Status == PrintJobStatus.Printing && j.UpdatedAtUtc <= now - stalePrintingAfter)
                 || (j.Status == PrintJobStatus.Pending && j.UpdatedAtUtc <= now - stalePendingAfter))
+            // La impresora con un envío en curso, fuera: su carril la vuelve a pedir al terminar. Así
+            // tampoco se cierra como «colgado» un Printing que su carril todavía está enviando.
+            .Where(j => j.PrinterId == null || !ocupadas.Contains(j.PrinterId.Value))
             .OrderBy(j => j.NextRetryAtUtc ?? j.CreatedAtUtc)
             .ThenBy(j => j.CreatedAtUtc)
             .Take(batchSize)
-            .Select(j => new
-            {
-                j.JobId,
-                j.PrinterId,
-                j.Status,
-                j.StoreId,
-                j.DocumentType,
-                j.Channel
-            })
+            .Select(j => new TrabajoElegible(j.JobId, j.PrinterId, j.Status, j.StoreId, j.DocumentType, j.Channel))
             .ToListAsync(cancellationToken);
+        return eligible;
+    }
 
+    public async Task<int> ProcesarAsync(IEnumerable<TrabajoElegible> trabajos, CancellationToken cancellationToken = default)
+    {
         var processed = 0;
-        foreach (var item in eligible)
+        foreach (var item in trabajos)
         {
             if (cancellationToken.IsCancellationRequested) break;
 
@@ -200,27 +203,9 @@ public sealed class PrintExecutionService : IPrintExecutionService
         {
             var lastCheckAge = _timeProvider.GetUtcNow() - printer.LastConnectionCheckAtUtc.Value;
             if (lastCheckAge <= TimeSpan.FromSeconds(90))
-            {
-                var unreachableMessage = printer.LastConnectionError ?? "Impresora no alcanzable (monitor de conectividad).";
-                var nextAttempt = job.AttemptCount + 1;
-
-                if (nextAttempt < _options.MaxAttempts)
-                {
-                    var delaySec = _options.BackoffSeconds[Math.Min(nextAttempt - 1, _options.BackoffSeconds.Length - 1)];
-                    return await TryTransitionAsync(
-                        jobId, [job.Status], PrintJobStatus.RetryScheduled,
-                        "PRINTER_UNREACHABLE", unreachableMessage,
-                        nextRetryAtUtc: _timeProvider.GetUtcNow().AddSeconds(delaySec),
-                        newAttemptCount: nextAttempt, ct,
-                        soloSiImpresora: soloSiImpresora);
-                }
-
-                return await TryTransitionAsync(
-                    jobId, [job.Status], PrintJobStatus.ErrorFinal,
-                    "PRINTER_UNREACHABLE", unreachableMessage,
-                    nextRetryAtUtc: null, newAttemptCount: nextAttempt, ct,
-                    soloSiImpresora: soloSiImpresora);
-            }
+                // Sin conexión: la impresora se pausa (cortacircuitos), sin gastar intentos.
+                return await PausarAsync(job, job.Status, printerId,
+                    printer.LastConnectionError ?? "sin conexión (monitor de conectividad)", soloSiImpresora, ct);
         }
 
         if (job.Status != PrintJobStatus.Routed && job.Status != PrintJobStatus.RetryScheduled)
@@ -228,6 +213,15 @@ public sealed class PrintExecutionService : IPrintExecutionService
 
         if (job.Status == PrintJobStatus.RetryScheduled && job.NextRetryAtUtc > _timeProvider.GetUtcNow())
             return false;
+
+        // Uno nuevo para una impresora en pausa espera con los demás: la sonda es uno por pausa.
+        var pausadaHasta = await _db.PrintJobs.AsNoTracking()
+            .Where(j => j.PrinterId == printerId && j.Status == PrintJobStatus.RetryScheduled && j.LastErrorCode == Pausada)
+            .OrderByDescending(j => j.NextRetryAtUtc)
+            .Select(j => j.NextRetryAtUtc)
+            .FirstOrDefaultAsync(ct);
+        if (pausadaHasta > _timeProvider.GetUtcNow())
+            return await PausarAsync(job, job.Status, printerId, "sigue sin responder", soloSiImpresora, ct, hasta: pausadaHasta);
 
         if (job.AttemptCount >= _options.MaxAttempts)
         {
@@ -305,8 +299,17 @@ public sealed class PrintExecutionService : IPrintExecutionService
             return true;
         }
 
+        // No responde y no salió nada del servidor: se pausa la impresora y este trabajo recupera el
+        // intento (la culpa no es suya).
+        if (result is { ErrorCode: "IPP_NO_RESPONSE", SinEnviar: true })
+            return await PausarAsync(job, PrintJobStatus.Printing, printerId, result.ErrorMessage ?? "no responde por IP", null, ct);
+
         if (result.ErrorCode is "NET_TIMEOUT" or "IPP_ERROR_WHILE_PRINTING")
         {
+            // Cortado a medias: este queda «Sin confirmar» (abajo) y los demás de la impresora esperan.
+            if (result.ErrorCode == "NET_TIMEOUT")
+                await PausarRestoAsync(printerId, jobId, "el envío anterior se quedó sin respuesta", ct);
+
             // El envío se cortó a medias, o la impresora falló con el trabajo a medias: pudo salir
             // papel. Ni error (afirmaría que no se imprimió) ni reintento (duplicaría). Mismo
             // tratamiento que el Printing stale: se marca la incertidumbre y decide un operador.
@@ -376,6 +379,72 @@ public sealed class PrintExecutionService : IPrintExecutionService
             return await _spooler.SendToPrinterAsync(pdf, printer.SpoolQueue, ct);
         return porIp ?? new PrintSpoolResult(false, "NO_PRINT_ROUTE",
             "La impresora no tiene IP válida ni cola de Windows.", false);
+    }
+
+    // --- Cortacircuitos por impresora (ERP_SERCA docs/impresion/c_88 §7) ---
+    // Una impresora que no responde se pausa: sus trabajos pasan a reintento sin gastar intentos y,
+    // vencida la pausa, uno hace de sonda. Un trabajo que lleva MaxEsperaImpresoraMinutes esperando
+    // queda en Error (PRINTER_UNREACHABLE), que se puede desviar a la reserva (docs/75).
+    // ponytail: la pausa es fija; con apagones largos, sondas cada PausaImpresoraSeconds (una por pausa).
+    internal const string Pausada = "PRINTER_PAUSED";
+
+    private string MensajePausa(string motivo) =>
+        $"Impresora en pausa: {motivo.TrimEnd('.', ' ')}. Se vuelve a probar en {_options.PausaImpresoraSeconds} s; no gasta intentos.";
+
+    private async Task<bool> PausarAsync(PrintJob job, PrintJobStatus esperado, int printerId, string motivo,
+        int? soloSiImpresora, CancellationToken ct, DateTimeOffset? hasta = null)
+    {
+        var ahora = _timeProvider.GetUtcNow();
+        if (ahora - job.CreatedAtUtc >= TimeSpan.FromMinutes(_options.MaxEsperaImpresoraMinutes))
+            return await TryTransitionAsync(
+                job.JobId, [esperado], PrintJobStatus.ErrorFinal, "PRINTER_UNREACHABLE",
+                $"La impresora no ha respondido en {_options.MaxEsperaImpresoraMinutes} min ({motivo.TrimEnd('.', ' ')}).",
+                nextRetryAtUtc: null, newAttemptCount: job.AttemptCount, ct, soloSiImpresora: soloSiImpresora);
+
+        var fin = hasta ?? ahora.AddSeconds(_options.PausaImpresoraSeconds);
+        var pausado = await TryTransitionAsync(
+            job.JobId, [esperado], PrintJobStatus.RetryScheduled, Pausada, MensajePausa(motivo),
+            nextRetryAtUtc: fin, newAttemptCount: job.AttemptCount, ct, soloSiImpresora: soloSiImpresora);
+        if (hasta is null)
+        {
+            _logger.LogWarning("Impresora {PrinterId} en pausa {Seconds} s: {Motivo}", printerId, _options.PausaImpresoraSeconds, motivo);
+            await PausarRestoAsync(printerId, job.JobId, motivo, ct, fin);
+        }
+        return pausado;
+    }
+
+    // Los demás trabajos de la impresora que esperan salir, a la misma pausa, cada uno con su evento.
+    private async Task PausarRestoAsync(int printerId, Guid salvo, string motivo, CancellationToken ct, DateTimeOffset? fin = null)
+    {
+        var ahora = _timeProvider.GetUtcNow();
+        var hasta = fin ?? ahora.AddSeconds(_options.PausaImpresoraSeconds);
+        var mensaje = MensajePausa(motivo);
+        await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        var esperando = _db.PrintJobs.Where(j => j.PrinterId == printerId && j.JobId != salvo
+            && (j.Status == PrintJobStatus.Routed
+                || (j.Status == PrintJobStatus.RetryScheduled && (j.NextRetryAtUtc == null || j.NextRetryAtUtc < hasta))));
+        var antes = await esperando.AsNoTracking().Select(j => new { j.JobId, j.Status }).ToListAsync(ct);
+        if (antes.Count == 0)
+            return;
+        await esperando.ExecuteUpdateAsync(s => s
+            .SetProperty(x => x.Status, PrintJobStatus.RetryScheduled)
+            .SetProperty(x => x.LastErrorCode, Pausada)
+            .SetProperty(x => x.LastErrorMessage, mensaje)
+            .SetProperty(x => x.NextRetryAtUtc, hasta)
+            .SetProperty(x => x.UpdatedAtUtc, ahora), ct);
+        await _db.PrintJobEvents.AddRangeAsync(antes.Select(a => new PrintJobEvent
+        {
+            JobId = a.JobId,
+            EventType = "StatusChanged",
+            OldStatus = a.Status,
+            NewStatus = PrintJobStatus.RetryScheduled,
+            ErrorCode = Pausada,
+            Message = mensaje,
+            ActorType = "system",
+            OccurredAtUtc = ahora
+        }), ct);
+        await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
     }
 
     private async Task<bool> RescuePendingJobAsync(

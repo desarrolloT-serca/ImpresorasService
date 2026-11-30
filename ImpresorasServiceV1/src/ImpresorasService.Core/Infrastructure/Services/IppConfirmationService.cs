@@ -223,7 +223,7 @@ internal sealed class IppConfirmationService : IIppConfirmationService, IDisposa
         async Task<PrintSpoolResult> EnviarAsync(string formato, byte[] documento)
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            linked.CancelAfter(TimeSpan.FromSeconds(_options.Value.TimeoutSeconds));
+            linked.CancelAfter(TimeSpan.FromSeconds(Math.Min(_options.Value.IppEnvioTimeoutSeconds, _options.Value.TimeoutSeconds)));
             IppRespuesta respuesta;
             try
             {
