@@ -59,7 +59,7 @@ es el registro de reimpresiones (`docs/PLAN.md` B10).
 ```
 1. INGESTA  (IngestionBackgroundService, poll 2s)
    printer_source_print_job (la escribe el ERP) → claim/ack 90s lease
-   → PDF en pdf_blob o descargado de pdf_url (Source:PdfUrlHosts; si no sirve, ErrorFinal PDF_DOWNLOAD_FAILED)
+   → PDF en pdf_blob o descargado de pdf_url (Source:PdfUrlHosts; si no sirve, ErrorFinal PDF_DOWNLOAD_FAILED; si falla la red, ya en la cola como RetryScheduled PDF_DOWNLOAD_RETRY sin impresora ni NextRetryAtUtc hasta que baje o pasen 10 min)
    → IngestionService.ProcessAsync() → PrintJob{Pending}
 
 2. ENRUTADO (dentro de IngestionService)

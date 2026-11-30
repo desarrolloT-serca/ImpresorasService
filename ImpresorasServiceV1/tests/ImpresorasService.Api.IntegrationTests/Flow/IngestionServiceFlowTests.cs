@@ -401,6 +401,9 @@ public sealed class IngestionServiceFlowTests
 
         public Task AddEventAsync(PrintJobEvent printJobEvent, CancellationToken ct) => _inner.AddEventAsync(printJobEvent, ct);
 
+        public Task<Guid?> CompleteWaitingPdfAsync(string sourceSystem, string externalJobId, PrintJob cambios, PrintJobEvent evento, CancellationToken ct)
+            => _inner.CompleteWaitingPdfAsync(sourceSystem, externalJobId, cambios, evento, ct);
+
         public Task MarkSourcePrintJobsProcessedAsync(IReadOnlyList<long> sourceJobIds, CancellationToken ct)
             => _inner.MarkSourcePrintJobsProcessedAsync(sourceJobIds, ct);
 

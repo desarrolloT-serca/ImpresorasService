@@ -114,12 +114,123 @@ public sealed class PdfUrlTests
         Assert.Single(await db.PrintJobEvents.Where(e => e.JobId == job.JobId).ToListAsync());
     }
 
-    // Un pdf_url que falla por la red se reintenta un rato; pasado el plazo, entra con el error y queda a
-    // la vista en la cola (auditoría L16). localhost:1 rechaza la conexión sin salir del equipo.
+    // Mientras se intenta bajar el PDF, el trabajo se ve en la cola con el motivo (decisión del usuario,
+    // 27/11/2026: antes, 10 min sin nada), pero sin PDF ni impresora: el Worker no lo coge y el origen
+    // no se acusa, para volver a intentarlo.
+    [Fact]
+    public async Task Mientras_se_intenta_bajar_el_PDF_el_trabajo_se_ve_y_no_se_imprime()
+    {
+        using var setup = SqliteTestDbHelper.CreateOpenSqliteInMemory();
+        var db = setup.Db;
+        await FilaConUrlAsync(db);
+
+        await IngerirAsync(db, Esperando());
+        await IngerirAsync(db, Esperando());
+
+        var job = await db.PrintJobs.AsNoTracking().SingleAsync();
+        Assert.Equal(PrintJobStatus.RetryScheduled, job.Status);
+        Assert.Equal(IngestionService.PdfDownloadRetryCode, job.LastErrorCode);
+        Assert.Contains("no respondió", job.LastErrorMessage);
+        Assert.Null(job.PrinterId);
+        Assert.Null(job.NextRetryAtUtc);
+        Assert.Null(job.PdfBlob);
+        Assert.False((await db.SourcePrintJobs.AsNoTracking().SingleAsync()).IsProcessed);
+        Assert.Single(await db.PrintJobEvents.AsNoTracking().ToListAsync());
+
+        var spooler = new FakeSpooler((_, _, _) => throw new InvalidOperationException("No debe imprimirse."));
+        var worker = new PrintExecutionService(db, spooler, NullLogger<PrintExecutionService>.Instance,
+            Microsoft.Extensions.Options.Options.Create(new Infrastructure.Options.PrintExecutionOptions
+            {
+                BatchSize = 10, MaxAttempts = 4, BackoffSeconds = [15], TimeoutSeconds = 30
+            }),
+            new RoutingResolver(db), TimeProvider.System);
+        Assert.Equal(0, await worker.ExecuteBatchAsync(10));
+        Assert.Equal(0, spooler.CallCount);
+    }
+
     [Theory]
-    [InlineData(0, false)]
-    [InlineData(15, true)]
-    public async Task Un_PDF_que_no_se_puede_descargar_se_reintenta_solo_un_rato(int minutosDesdeQueLlego, bool entra)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Cuando_llega_el_PDF_sigue_su_camino_y_si_no_queda_en_Error(bool llega)
+    {
+        using var setup = SqliteTestDbHelper.CreateOpenSqliteInMemory();
+        var db = setup.Db;
+        await FilaConUrlAsync(db);
+        await IngerirAsync(db, Esperando());
+
+        await IngerirAsync(db, llega
+            ? Esperando() with { PdfBlob = MinimalPdf.Bytes, PdfError = null, PdfRetrying = false }
+            : Esperando() with { PdfError = "facturas.repuestos-serca.es no respondió en 30 s. Se dejó de reintentar tras 10 min.", PdfRetrying = false });
+
+        var job = await db.PrintJobs.AsNoTracking().SingleAsync();
+        var eventos = await db.PrintJobEvents.AsNoTracking().Select(e => e.EventType).ToListAsync();
+        Assert.True((await db.SourcePrintJobs.AsNoTracking().SingleAsync()).IsProcessed);
+        if (llega)
+        {
+            // Sin reglas en la prueba acaba en ROUTE_NOT_FOUND: lo que importa es que salió de la espera con su PDF.
+            Assert.Equal(MinimalPdf.Bytes, job.PdfBlob);
+            Assert.NotEqual(PrintJobStatus.RetryScheduled, job.Status);
+            Assert.NotEqual(IngestionService.PdfDownloadRetryCode, job.LastErrorCode);
+            Assert.Contains("DOCUMENT_DOWNLOADED", eventos);
+        }
+        else
+        {
+            Assert.Equal(PrintJobStatus.ErrorFinal, job.Status);
+            Assert.Equal(IngestionService.PdfDownloadFailedCode, job.LastErrorCode);
+            Assert.Null(job.PdfBlob);
+            Assert.Contains(IngestionService.PdfDownloadFailedCode, eventos);
+        }
+    }
+
+    [Fact]
+    public async Task Si_lo_cancelan_mientras_espera_el_PDF_ya_no_sale()
+    {
+        using var setup = SqliteTestDbHelper.CreateOpenSqliteInMemory();
+        var db = setup.Db;
+        await FilaConUrlAsync(db);
+        await IngerirAsync(db, Esperando());
+        await db.PrintJobs.ExecuteUpdateAsync(s => s.SetProperty(x => x.Status, PrintJobStatus.Cancelled));
+
+        await IngerirAsync(db, Esperando() with { PdfBlob = MinimalPdf.Bytes, PdfError = null, PdfRetrying = false });
+
+        var job = await db.PrintJobs.AsNoTracking().SingleAsync();
+        Assert.Equal(PrintJobStatus.Cancelled, job.Status);
+        Assert.Null(job.PdfBlob);
+        Assert.True((await db.SourcePrintJobs.AsNoTracking().SingleAsync()).IsProcessed);
+    }
+
+    private static async Task FilaConUrlAsync(ImpresorasDbContext db)
+    {
+        db.SourcePrintJobs.Add(new SourcePrintJobRecord
+        {
+            Id = 1, SourceSystem = "ERP", ExternalJobId = "EXT-URL", StoreId = 1, DocumentType = "FACTURA",
+            PdfUrl = Url, CreatedAtUtc = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+    }
+
+    private static IncomingPrintJob Esperando() =>
+        new(1, "ERP", "EXT-URL", 1, "FACTURA", "DEFAULT", [], DateTimeOffset.UtcNow,
+            PdfError: "facturas.repuestos-serca.es no respondió en 30 s. Se sigue intentando hasta 10 min después de llegar.",
+            PdfRetrying: true);
+
+    // Cada ciclo del Worker con su propio contexto limpio, como en producción.
+    private static async Task IngerirAsync(ImpresorasDbContext db, IncomingPrintJob entrada)
+    {
+        var ingestion = new IngestionService(new StaticJobSourceAdapter(db, [entrada]), new PrintJobRepository(db),
+            new RoutingService(db, new RoutingResolver(db)), NullLogger<IngestionService>.Instance, TimeProvider.System);
+        await ingestion.IngestBatchAsync(10, default);
+        db.ChangeTracker.Clear();
+    }
+
+    // Un pdf_url que falla por la red se reintenta un rato; pasado el plazo, entra con el error y queda a
+    // la vista en la cola (auditoría L16). Mientras, sale marcado como «se sigue intentando» y la
+    // ingesta lo enseña sin imprimirlo. localhost:1 rechaza la conexión sin salir del equipo.
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(15, false)]
+    public async Task Un_PDF_que_no_se_puede_descargar_se_reintenta_solo_un_rato(int minutosDesdeQueLlego, bool sigue)
     {
         using var setup = SqliteTestDbHelper.CreateOpenSqliteInMemory();
         var db = setup.Db;
@@ -135,9 +246,9 @@ public sealed class PdfUrlTests
 
         var jobs = await adapter.FetchPendingJobsAsync(10, default);
 
-        Assert.Equal(entra, jobs.Count == 1);
-        if (entra)
-            Assert.Contains("Se dejó de reintentar", jobs[0].PdfError);
+        var job = Assert.Single(jobs);
+        Assert.Equal(sigue, job.PdfRetrying);
+        Assert.Contains(sigue ? "Se sigue intentando" : "Se dejó de reintentar", job.PdfError);
     }
 
     private static Task<(byte[]? Pdf, string? Error, bool Retry)> DescargarAsync(HttpStatusCode status, byte[] body) =>

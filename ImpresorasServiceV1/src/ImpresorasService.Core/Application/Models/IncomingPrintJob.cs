@@ -10,5 +10,7 @@ public sealed record IncomingPrintJob(
     byte[] PdfBlob,
     DateTimeOffset CreatedAtUtc,
     // Motivo por el que pdf_url no sirve (y no servirá): el trabajo entra directo en ErrorFinal.
-    string? PdfError = null
+    string? PdfError = null,
+    // pdf_url falló por la red y se sigue intentando: el trabajo entra a la vista, sin PDF y sin acuse.
+    bool PdfRetrying = false
 );

@@ -11,6 +11,9 @@ namespace ImpresorasService.Application.Services;
 public class IngestionService
 {
     public const string PdfDownloadFailedCode = "PDF_DOWNLOAD_FAILED";
+    // Esperando el PDF de pdf_url: RetryScheduled sin impresora ni NextRetryAtUtc, así que ni el
+    // Worker lo coge ni se puede reintentar, desviar o reimprimir; solo cancelar (27/11/2026).
+    public const string PdfDownloadRetryCode = "PDF_DOWNLOAD_RETRY";
 
     private readonly IJobSourceAdapter _jobSourceAdapter;
     private readonly IPrintJobRepository _printJobRepository;
@@ -57,7 +60,48 @@ public class IngestionService
 
             if (alreadyExists)
             {
-                // Duplicado real: el destino ya lo tiene, el origen puede darse por servido.
+                // Ya está a la vista esperando su PDF y sigue sin bajar: sin acuse, se vuelve a intentar.
+                if (sourceJob.PdfRetrying)
+                    continue;
+
+                // Esperaba su PDF: ahora lo tiene (sigue el camino normal) o se dejó de intentar (Error).
+                var gotPdf = sourceJob.PdfError is null;
+                var completedAt = _timeProvider.GetUtcNow();
+                var completed = await _printJobRepository.CompleteWaitingPdfAsync(
+                    sourceJob.SourceSystem,
+                    sourceJob.ExternalJobId,
+                    new PrintJob
+                    {
+                        Status = gotPdf ? PrintJobStatus.Pending : PrintJobStatus.ErrorFinal,
+                        PdfBlob = gotPdf ? sourceJob.PdfBlob : null,
+                        PdfSha256 = gotPdf ? ComputeSha256(sourceJob.PdfBlob) : string.Empty,
+                        LastErrorCode = gotPdf ? null : PdfDownloadFailedCode,
+                        LastErrorMessage = sourceJob.PdfError,
+                        UpdatedAtUtc = completedAt
+                    },
+                    new PrintJobEvent
+                    {
+                        EventType = gotPdf ? "DOCUMENT_DOWNLOADED" : PdfDownloadFailedCode,
+                        OldStatus = PrintJobStatus.RetryScheduled,
+                        NewStatus = gotPdf ? PrintJobStatus.Pending : PrintJobStatus.ErrorFinal,
+                        ErrorCode = gotPdf ? null : PdfDownloadFailedCode,
+                        ActorType = "system",
+                        Message = gotPdf
+                            ? "PDF descargado: el trabajo sigue su camino."
+                            : $"No se pudo descargar el PDF: {sourceJob.PdfError}",
+                        OccurredAtUtc = completedAt
+                    },
+                    cancellationToken);
+                if (completed is Guid completedId)
+                {
+                    sourceJobIdsToMarkProcessed.Add(sourceJob.SourceJobId);
+                    if (gotPdf)
+                        insertedJobIds.Add(completedId);
+                    insertedCount++;
+                    continue;
+                }
+
+                // Duplicado real (o lo cancelaron mientras esperaba): el origen puede darse por servido.
                 sourceJobIdsToMarkProcessed.Add(sourceJob.SourceJobId);
                 duplicatesCount++;
                 _logger.LogInformation(
@@ -70,7 +114,9 @@ public class IngestionService
             var jobId = Guid.NewGuid();
             var now = _timeProvider.GetUtcNow();
             // pdf_url que no sirve: el trabajo queda a la vista en ErrorFinal, sin PDF y sin enrutar.
-            var pdfFailed = sourceJob.PdfError is not null;
+            // Si aún se intenta, a la vista con el motivo y sin enrutar hasta que llegue (arriba).
+            var waiting = sourceJob.PdfRetrying;
+            var pdfFailed = sourceJob.PdfError is not null && !waiting;
 
             var printJob = new PrintJob
             {
@@ -80,10 +126,11 @@ public class IngestionService
                 StoreId = sourceJob.StoreId,
                 DocumentType = sourceJob.DocumentType,
                 Channel = string.IsNullOrWhiteSpace(sourceJob.Channel) ? "DEFAULT" : sourceJob.Channel,
-                PdfBlob = pdfFailed ? null : sourceJob.PdfBlob,
-                PdfSha256 = pdfFailed ? string.Empty : ComputeSha256(sourceJob.PdfBlob),
-                Status = pdfFailed ? PrintJobStatus.ErrorFinal : PrintJobStatus.Pending,
-                LastErrorCode = pdfFailed ? PdfDownloadFailedCode : null,
+                PdfBlob = pdfFailed || waiting ? null : sourceJob.PdfBlob,
+                PdfSha256 = pdfFailed || waiting ? string.Empty : ComputeSha256(sourceJob.PdfBlob),
+                Status = waiting ? PrintJobStatus.RetryScheduled
+                    : pdfFailed ? PrintJobStatus.ErrorFinal : PrintJobStatus.Pending,
+                LastErrorCode = waiting ? PdfDownloadRetryCode : pdfFailed ? PdfDownloadFailedCode : null,
                 LastErrorMessage = sourceJob.PdfError,
                 AttemptCount = 0,
                 CorrelationId = Guid.NewGuid(),
@@ -101,7 +148,9 @@ public class IngestionService
                 ActorType = "system",
                 Message = pdfFailed
                     ? $"No se pudo descargar el PDF: {sourceJob.PdfError}"
-                    : "Trabajo ingerido desde origen y encolado en PrintJobs.",
+                    : waiting
+                        ? $"Trabajo ingerido; esperando el PDF: {sourceJob.PdfError}"
+                        : "Trabajo ingerido desde origen y encolado en PrintJobs.",
                 OccurredAtUtc = now
             };
 
@@ -115,8 +164,10 @@ public class IngestionService
                 // ExistsBySourceExternalIdAsync porque ninguno está aún persistido; con guardado
                 // en lote, la violación del índice único abortaba el lote entero.
                 await _printJobRepository.SaveChangesAsync(cancellationToken);
-                sourceJobIdsToMarkProcessed.Add(sourceJob.SourceJobId);
-                if (!pdfFailed)
+                // El que espera su PDF, sin acuse: la fila de origen guarda la URL para reintentar.
+                if (!waiting)
+                    sourceJobIdsToMarkProcessed.Add(sourceJob.SourceJobId);
+                if (!pdfFailed && !waiting)
                     insertedJobIds.Add(jobId);
                 insertedCount++;
             }
@@ -147,7 +198,8 @@ public class IngestionService
                     persistedByAnotherAttempt = false;
                 }
 
-                if (persistedByAnotherAttempt)
+                // Si espera su PDF no se acusa: el siguiente ciclo lo completa por la rama de arriba.
+                if (persistedByAnotherAttempt && !waiting)
                 {
                     sourceJobIdsToMarkProcessed.Add(sourceJob.SourceJobId);
                     duplicatesCount++;
