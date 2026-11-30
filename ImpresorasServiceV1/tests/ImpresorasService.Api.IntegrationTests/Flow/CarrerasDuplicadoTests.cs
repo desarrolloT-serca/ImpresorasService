@@ -198,4 +198,40 @@ public sealed class CarrerasDuplicadoTests
         var fin = await SqliteTestDbHelper.NewContext(setup.Connection).PrintJobs.AsNoTracking().SingleAsync(j => j.JobId == x);
         Assert.Equal((PrintJobStatus.SpoolAccepted, 2), (fin.Status, fin.PrinterId));
     }
+
+    // Inanición del vigilante (c_88 §7): con más de 50 trabajos que hay que seguir esperando, más antiguos,
+    // uno recién aceptado que ya salió tiene que confirmarse en la primera vuelta. Antes no entraba nunca.
+    [Fact]
+    public async Task Vigilante_ConfirmaUnoNuevoAunqueHayaMuchosEsperando()
+    {
+        using var setup = SqliteTestDbHelper.CreateOpenSqliteInMemory();
+        var now = DateTimeOffset.UtcNow;
+        setup.Db.Printers.AddRange(Impresora(1, now, host: "10.0.0.1"), Impresora(2, now, host: "10.0.0.2"));
+        for (var i = 0; i < 60; i++)
+        {
+            var ocupado = Trabajo(Guid.NewGuid(), PrintJobStatus.SpoolAccepted, 1, now.AddMinutes(-3), now.AddMinutes(-2));
+            ocupado.IppJobId = 100 + i;
+            var vigilado = Trabajo(Guid.NewGuid(), PrintJobStatus.PrintedUnknown, 2, now.AddMinutes(-20), now.AddMinutes(-10));
+            vigilado.LastErrorCode = Watchdog.ProcessingTimeout;
+            setup.Db.PrintJobs.AddRange(ocupado, vigilado);
+        }
+        var nuevo = Guid.NewGuid();
+        var trabajo = Trabajo(nuevo, PrintJobStatus.SpoolAccepted, 2, now.AddSeconds(-30), now.AddSeconds(-20));
+        trabajo.IppJobId = 999;
+        setup.Db.PrintJobs.Add(trabajo);
+        await setup.Db.SaveChangesAsync();
+
+        // Todo sigue imprimiéndose salvo el nuevo, que la impresora ya terminó.
+        var ipp = new Ipp(id => Task.FromResult<IppQueryResult?>(new IppQueryResult(id == 999 ? IppOutcome.PrinterIdle : IppOutcome.PrinterProcessing)),
+            _ => new IppQueryResult(IppOutcome.PrinterProcessing));
+        var servicios = new ServiceCollection();
+        servicios.AddScoped(_ => SqliteTestDbHelper.NewContext(setup.Connection));
+        var vigilante = new Watchdog(servicios.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(new PrintExecutionOptions()), ipp, NullLogger<Watchdog>.Instance, TimeProvider.System, new WorkerLockState());
+        await (Task)typeof(Watchdog).GetMethod("RunOnceAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .Invoke(vigilante, [CancellationToken.None])!;
+
+        var fin = await SqliteTestDbHelper.NewContext(setup.Connection).PrintJobs.AsNoTracking().SingleAsync(j => j.JobId == nuevo);
+        Assert.Equal(PrintJobStatus.PrintedConfirmed, fin.Status);
+    }
 }
