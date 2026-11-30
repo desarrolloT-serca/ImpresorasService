@@ -1,4 +1,5 @@
 using ImpresorasService.Application.Abstractions;
+using ImpresorasService.Domain.Entities;
 using ImpresorasService.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -31,7 +32,7 @@ public class RoutingController : ControllerBase
         var rule = await _resolver.ResolveRuleAsync(
             request.StoreId,
             request.DocumentType,
-            request.Channel ?? "DEFAULT",
+            request.Channel ?? Catalogos.CanalPorDefecto,
             cancellationToken);
 
         if (rule is null)
@@ -48,4 +49,4 @@ public class RoutingController : ControllerBase
     }
 }
 
-public record ResolveRoutingRequest(int StoreId, string DocumentType, string? Channel = "DEFAULT");
+public record ResolveRoutingRequest(int StoreId, string DocumentType, string? Channel = Catalogos.CanalPorDefecto);

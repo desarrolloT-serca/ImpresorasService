@@ -106,6 +106,7 @@ public sealed class SpoolAcceptedWatchdogBackgroundService : BackgroundService
                 PrinterId      = j.PrinterId,
                 Status         = j.Status,
                 UpdatedAtUtc   = j.UpdatedAtUtc,
+                LeidoAtUtc     = j.UpdatedAtUtc,
                 LastErrorCode  = j.LastErrorCode,
                 LastErrorMessage = j.LastErrorMessage,
                 NextRetryAtUtc = j.NextRetryAtUtc,
@@ -153,16 +154,18 @@ public sealed class SpoolAcceptedWatchdogBackgroundService : BackgroundService
         if (changed.Count == 0)
             return;
 
-        // Cada cambio, condicionado al estado que se leyó: si un operador lo canceló (o cambió) mientras
-        // se consultaban las impresoras, su decisión manda y aquí no se pisa (auditoría L1). En una
-        // transacción con sus eventos, y después de las consultas para no tenerla abierta durante la red.
+        // Cada cambio, condicionado a la fila que se leyó: si un operador lo canceló (o cambió) mientras
+        // se consultaban las impresoras, su decisión manda y aquí no se pisa (auditoría L1). El estado no
+        // basta: desviado y aceptado por la reserva vuelve a estar SpoolAccepted, y se le aplicaría lo que
+        // dijo la original (auditoría 16/11/2026, is-worker-3). Toda transición cambia UpdatedAtUtc.
+        // En una transacción con sus eventos, y después de las consultas para no tenerla abierta durante la red.
         var applied = new List<WatchdogJob>();
         await using (var tx = await db.Database.BeginTransactionAsync(ct))
         {
             foreach (var (job, oldStatus) in changed)
             {
                 var rows = await db.PrintJobs
-                    .Where(j => j.JobId == job.JobId && j.Status == oldStatus)
+                    .Where(j => j.JobId == job.JobId && j.Status == oldStatus && j.UpdatedAtUtc == job.LeidoAtUtc)
                     .ExecuteUpdateAsync(s => s
                         .SetProperty(x => x.Status, job.Status)
                         .SetProperty(x => x.UpdatedAtUtc, job.UpdatedAtUtc)
@@ -433,6 +436,8 @@ public sealed class SpoolAcceptedWatchdogBackgroundService : BackgroundService
         public int? PrinterId { get; init; }
         public PrintJobStatus Status { get; set; }
         public DateTimeOffset UpdatedAtUtc { get; set; }
+        // El UpdatedAtUtc leído: ApplyOutcome sobrescribe UpdatedAtUtc y el UPDATE necesita el original.
+        public DateTimeOffset LeidoAtUtc { get; init; }
         public string? LastErrorCode { get; set; }
         public string? LastErrorMessage { get; set; }
         public DateTimeOffset? NextRetryAtUtc { get; set; }

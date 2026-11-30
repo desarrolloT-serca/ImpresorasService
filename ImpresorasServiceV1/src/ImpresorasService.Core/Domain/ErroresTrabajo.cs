@@ -19,6 +19,7 @@ public static class ErroresTrabajo
             // Del servicio, de la cola de Windows o de la entrada de trabajos.
             ["ROUTE_NOT_FOUND"] = ("Sin impresora asignada", "Revisa las reglas de enrutado de la tienda y el tipo de documento; después, reintenta."),
             ["PDF_DOWNLOAD_FAILED"] = ("No se pudo descargar el documento", "Comprueba que el ERP da el PDF en esa dirección y vuelve a mandarlo desde el ERP."),
+            ["PDF_DOWNLOAD_RETRY"] = ("Esperando el documento", "No se ha podido descargar el PDF del ERP: se sigue intentando 10 min y, si no llega, queda en error. Si pasa con todos, avisa a informática."),
             ["PDF_MISSING"] = ("Sin documento que imprimir", "El PDF ya no está (se guarda 90 días) o no llegó: vuelve a mandarlo desde el ERP."),
             ["PDF_INVALID"] = ("Documento dañado", "El PDF está vacío o corrupto: vuelve a generarlo en el ERP."),
             ["PRINTER_INVALID"] = ("Impresora desactivada o borrada", "Actívala o cambia la regla a otra impresora; después, reintenta."),

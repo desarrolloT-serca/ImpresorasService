@@ -8,6 +8,10 @@ public class SourcePrintJobRecord
     public int StoreId { get; set; }
     public string DocumentType { get; set; } = string.Empty;
     public string? Channel { get; set; }
+    // El documento del ERP (ERP_SERCA docs/impresion/c_88, D-88.4); null en las pruebas.
+    public short? CodEmp { get; set; }
+    public int? NumDocumento { get; set; }
+    public string? Papel { get; set; }
     /// <summary>
     /// Nullable desde que existe la retencion: una vez procesada la fila, el barrido libera el
     /// blob y conserva el resto. Las filas sin procesar SIEMPRE lo tienen — la ingesta no las

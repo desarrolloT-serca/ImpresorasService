@@ -81,10 +81,10 @@ public sealed class RoutingRulesControllerTests : IntegrationTestBase
         var printer = await CreatePrinterAsync();
         var request = new
         {
-            priority = 10,
+            priority = Prioridad(),
             storeId = (int?)1,
             documentType = Tipo(),
-            channel = "DEFAULT",
+            channel = "GENERAL",
             printerId = printer.PrinterId,
             isActive = true,
             createdBy = "test"
@@ -151,15 +151,16 @@ public sealed class RoutingRulesControllerTests : IntegrationTestBase
     {
         var printer = await CreatePrinterAsync();
         var tipo = Tipo();
+        var prioridad = Prioridad();
         object Regla(int priority, string documentType) => new
         {
-            priority, storeId = (int?)1, documentType, channel = "WEB", printerId = printer.PrinterId,
+            priority, storeId = (int?)1, documentType, channel = "TIENDA", printerId = printer.PrinterId,
             isActive = true, createdBy = "test"
         };
-        (await Client.PostAsJsonAsync("/api/routingrules", Regla(5, tipo))).EnsureSuccessStatusCode();
+        (await Client.PostAsJsonAsync("/api/routingrules", Regla(prioridad, tipo))).EnsureSuccessStatusCode();
 
-        var repetida = await Client.PostAsJsonAsync("/api/routingrules", Regla(5, $" {tipo.ToLowerInvariant()} "));
-        var respaldo = await Client.PostAsJsonAsync("/api/routingrules", Regla(6, tipo));
+        var repetida = await Client.PostAsJsonAsync("/api/routingrules", Regla(prioridad, $" {tipo.ToLowerInvariant()} "));
+        var respaldo = await Client.PostAsJsonAsync("/api/routingrules", Regla(prioridad + 1, tipo));
 
         Assert.Equal(HttpStatusCode.Conflict, repetida.StatusCode);
         Assert.Equal(HttpStatusCode.Created, respaldo.StatusCode);
@@ -176,10 +177,10 @@ public sealed class RoutingRulesControllerTests : IntegrationTestBase
         var rule = await CreateRuleAsync(printer.PrinterId);
         var request = new
         {
-            priority = 20,
+            priority = Prioridad(),
             storeId = (int?)1,
             documentType = Tipo(),
-            channel = "DEFAULT",
+            channel = "GENERAL",
             printerId = printer.PrinterId,
             isActive = true,
             validFromUtc = DateTimeOffset.UtcNow,
@@ -253,7 +254,7 @@ public sealed class RoutingRulesControllerTests : IntegrationTestBase
 
     private async Task<RoutingRuleDto> CreateRuleAsync(int printerId, int? storeId = 1)
     {
-        var req = new { priority = 10, storeId, documentType = Tipo(), printerId, isActive = true, createdBy = "test" };
+        var req = new { priority = Prioridad(), storeId, documentType = Tipo(), printerId, isActive = true, createdBy = "test" };
         var res = await Client.PostAsJsonAsync("/api/routingrules", req);
         res.EnsureSuccessStatusCode();
         var r = await res.Content.ReadFromJsonAsync<RoutingRuleDto>();
@@ -261,9 +262,10 @@ public sealed class RoutingRulesControllerTests : IntegrationTestBase
         return r;
     }
 
-    // Un tipo propio de cada regla: dos activas iguales (tienda, tipo, canal y prioridad) no se admiten
-    // y las pruebas comparten base de datos.
-    private static string Tipo() => $"T{Guid.NewGuid():N}"[..12].ToUpperInvariant();
+    // Tipo del catálogo (ERP_SERCA docs/impresion/c_88, D-88.17) y una prioridad propia de cada regla: dos
+    // activas iguales (tienda, tipo, canal y prioridad) no se admiten y las pruebas comparten base de datos.
+    private static string Tipo() => "A";
+    private static int Prioridad() => Random.Shared.Next(1_000, 1_000_000_000);
 
     private sealed record PrinterDto(int PrinterId, string PrinterName, string SpoolQueue, int StoreId, bool IsActive);
     private sealed record RoutingRuleDto(int RuleId, int Priority, int? StoreId, string? DocumentType, string? Channel, int PrinterId, bool IsActive);

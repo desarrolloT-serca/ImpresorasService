@@ -142,46 +142,9 @@ public sealed class PrintExecutionService : IPrintExecutionService
         var job = await _db.PrintJobs.AsNoTracking().FirstOrDefaultAsync(j => j.JobId == jobId, ct);
         if (job == null) return false;
 
-        var printer = await _db.Printers.AsNoTracking().FirstOrDefaultAsync(p => p.PrinterId == printerId, ct);
-        if (printer == null || !printer.IsActive)
-        {
-            return await TryTransitionAsync(
-                jobId, [job.Status], PrintJobStatus.ErrorFinal,
-                "PRINTER_INVALID", "Impresora inactiva o inexistente",
-                nextRetryAtUtc: null, newAttemptCount: null, ct);
-        }
-
-        // Guard-rail: si el monitor de conectividad marca KO reciente, evitamos
-        // enviar al spooler porque puede devolver "aceptado" aunque el dispositivo
-        // fisico esté apagado/no alcanzable.
-        // Sin IP ni cola UNC el monitor no tiene a quién sondear (HOST_NOT_CONFIGURED): eso no es
-        // «no alcanzable», y una impresora con solo cola local no imprimiría nunca.
-        if (printer.LastConnectionOk == false && printer.LastConnectionCheckAtUtc.HasValue
-            && !Domain.Connectivity.PrinterConnectivityState.IsHostNotConfiguredError(printer.LastConnectionError))
-        {
-            var lastCheckAge = _timeProvider.GetUtcNow() - printer.LastConnectionCheckAtUtc.Value;
-            if (lastCheckAge <= TimeSpan.FromSeconds(90))
-            {
-                var unreachableMessage = printer.LastConnectionError ?? "Impresora no alcanzable (monitor de conectividad).";
-                var nextAttempt = job.AttemptCount + 1;
-
-                if (nextAttempt < _options.MaxAttempts)
-                {
-                    var delaySec = _options.BackoffSeconds[Math.Min(nextAttempt - 1, _options.BackoffSeconds.Length - 1)];
-                    return await TryTransitionAsync(
-                        jobId, [job.Status], PrintJobStatus.RetryScheduled,
-                        "PRINTER_UNREACHABLE", unreachableMessage,
-                        nextRetryAtUtc: _timeProvider.GetUtcNow().AddSeconds(delaySec),
-                        newAttemptCount: nextAttempt, ct);
-                }
-
-                return await TryTransitionAsync(
-                    jobId, [job.Status], PrintJobStatus.ErrorFinal,
-                    "PRINTER_UNREACHABLE", unreachableMessage,
-                    nextRetryAtUtc: null, newAttemptCount: nextAttempt, ct);
-            }
-        }
-
+        // Un Printing colgado se cierra como «Sin confirmar» ANTES de mirar la impresora: las guardas de
+        // impresora inactiva o sin conexión lo pasarían a reintento o a error y se reenviaría (auditoría
+        // 16/11/2026, is-worker-1). No necesita la impresora para nada.
         var stalePrintingAfter = TimeSpan.FromSeconds(_options.TimeoutSeconds + 10);
         if (job.Status == PrintJobStatus.Printing)
         {
@@ -209,6 +172,57 @@ public sealed class PrintExecutionService : IPrintExecutionService
             return closed;
         }
 
+        // La impresora es la del trabajo releído, no la de la foto del lote: si se desvió a la reserva
+        // mientras el lote enviaba otros, va a la reserva (auditoría 16/11/2026, is-worker-2). Sin
+        // impresora en la fila (auto-curación), la que resolvió el lote. Cada transición de aquí al
+        // reclamo exige además que siga en esa impresora: un desvío entre medias la deja sin efecto y
+        // el trabajo sale en el ciclo siguiente, ya a la reserva.
+        printerId = job.PrinterId ?? printerId;
+        var soloSiImpresora = job.PrinterId;
+
+        var printer = await _db.Printers.AsNoTracking().FirstOrDefaultAsync(p => p.PrinterId == printerId, ct);
+        if (printer == null || !printer.IsActive)
+        {
+            return await TryTransitionAsync(
+                jobId, [job.Status], PrintJobStatus.ErrorFinal,
+                "PRINTER_INVALID", "Impresora inactiva o inexistente",
+                nextRetryAtUtc: null, newAttemptCount: null, ct,
+                soloSiImpresora: soloSiImpresora);
+        }
+
+        // Guard-rail: si el monitor de conectividad marca KO reciente, evitamos
+        // enviar al spooler porque puede devolver "aceptado" aunque el dispositivo
+        // fisico esté apagado/no alcanzable.
+        // Sin IP ni cola UNC el monitor no tiene a quién sondear (HOST_NOT_CONFIGURED): eso no es
+        // «no alcanzable», y una impresora con solo cola local no imprimiría nunca.
+        if (printer.LastConnectionOk == false && printer.LastConnectionCheckAtUtc.HasValue
+            && !Domain.Connectivity.PrinterConnectivityState.IsHostNotConfiguredError(printer.LastConnectionError))
+        {
+            var lastCheckAge = _timeProvider.GetUtcNow() - printer.LastConnectionCheckAtUtc.Value;
+            if (lastCheckAge <= TimeSpan.FromSeconds(90))
+            {
+                var unreachableMessage = printer.LastConnectionError ?? "Impresora no alcanzable (monitor de conectividad).";
+                var nextAttempt = job.AttemptCount + 1;
+
+                if (nextAttempt < _options.MaxAttempts)
+                {
+                    var delaySec = _options.BackoffSeconds[Math.Min(nextAttempt - 1, _options.BackoffSeconds.Length - 1)];
+                    return await TryTransitionAsync(
+                        jobId, [job.Status], PrintJobStatus.RetryScheduled,
+                        "PRINTER_UNREACHABLE", unreachableMessage,
+                        nextRetryAtUtc: _timeProvider.GetUtcNow().AddSeconds(delaySec),
+                        newAttemptCount: nextAttempt, ct,
+                        soloSiImpresora: soloSiImpresora);
+                }
+
+                return await TryTransitionAsync(
+                    jobId, [job.Status], PrintJobStatus.ErrorFinal,
+                    "PRINTER_UNREACHABLE", unreachableMessage,
+                    nextRetryAtUtc: null, newAttemptCount: nextAttempt, ct,
+                    soloSiImpresora: soloSiImpresora);
+            }
+        }
+
         if (job.Status != PrintJobStatus.Routed && job.Status != PrintJobStatus.RetryScheduled)
             return false;
 
@@ -220,7 +234,8 @@ public sealed class PrintExecutionService : IPrintExecutionService
             return await TryTransitionAsync(
                 jobId, [job.Status], PrintJobStatus.ErrorFinal,
                 "RETRIES_EXHAUSTED", "Intentos agotados",
-                nextRetryAtUtc: null, newAttemptCount: null, ct);
+                nextRetryAtUtc: null, newAttemptCount: null, ct,
+                soloSiImpresora: soloSiImpresora);
         }
 
         // CLAIM ATÓMICO. El estado en el WHERE es la exclusión: si otro proceso llegó primero, este
@@ -234,7 +249,8 @@ public sealed class PrintExecutionService : IPrintExecutionService
             errorCode: null, errorMessage: null,
             nextRetryAtUtc: null,
             newAttemptCount: job.AttemptCount + 1,
-            ct);
+            ct,
+            soloSiImpresora: soloSiImpresora);
 
         if (!claimed)
         {
@@ -350,7 +366,7 @@ public sealed class PrintExecutionService : IPrintExecutionService
             // Si la impresora ya abortó este documento al leerlo, esta vez como imagen (decisión D2).
             var comoImagen = await _db.PrintJobEvents.AnyAsync(
                 e => e.JobId == job.JobId && e.ErrorCode == "IPP_DOCUMENT_ERROR", ct);
-            porIp = await _ipp.PrintPdfAsync(printer.Host, pdf, IIppConfirmationService.JobNameFor(job.DocumentType, job.ExternalJobId), comoImagen, ct);
+            porIp = await _ipp.PrintPdfAsync(printer.Host, pdf, IIppConfirmationService.JobNameFor(job.DocumentType, job.ExternalJobId, job.NumDocumento), comoImagen, ct);
             if (porIp is { SinEnviar: false })
                 return porIp;
         }
@@ -408,7 +424,8 @@ public sealed class PrintExecutionService : IPrintExecutionService
         CancellationToken ct,
         string? eventMessage = null,
         string eventType = "StatusChanged",
-        int? printerId = null)
+        int? printerId = null,
+        int? soloSiImpresora = null)
     {
         var now = _timeProvider.GetUtcNow();
 
@@ -458,6 +475,10 @@ public sealed class PrintExecutionService : IPrintExecutionService
 
             var query = _db.PrintJobs
                 .Where(j => j.JobId == jobId && (j.Status == expected1 || j.Status == expected2));
+            // Además del estado, la impresora: un desvío no cambia el estado (sigue Routed) y sin esto el
+            // reclamo casaría y el PDF saldría por la impresora de antes.
+            if (soloSiImpresora is int impresora)
+                query = query.Where(j => j.PrinterId == impresora);
 
             if (newAttemptCount.HasValue && printerId.HasValue)
                 return query.ExecuteUpdateAsync(s => s

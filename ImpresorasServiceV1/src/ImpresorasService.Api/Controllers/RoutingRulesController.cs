@@ -100,8 +100,8 @@ public class RoutingRulesController : ControllerBase
         {
             Priority = request.Priority,
             StoreId = request.StoreId,
-            DocumentType = Limpio(request.DocumentType),
-            Channel = Limpio(request.Channel),
+            DocumentType = Catalogos.Normalizar(request.DocumentType),
+            Channel = Catalogos.Normalizar(request.Channel),
             PrinterId = request.PrinterId,
             IsActive = request.IsActive,
             ValidFromUtc = validFrom,
@@ -153,8 +153,8 @@ public class RoutingRulesController : ControllerBase
 
         rule.Priority = request.Priority;
         rule.StoreId = request.StoreId;
-        rule.DocumentType = Limpio(request.DocumentType);
-        rule.Channel = Limpio(request.Channel);
+        rule.DocumentType = Catalogos.Normalizar(request.DocumentType);
+        rule.Channel = Catalogos.Normalizar(request.Channel);
         rule.PrinterId = request.PrinterId;
         rule.IsActive = request.IsActive;
         rule.ValidFromUtc = request.ValidFromUtc;
@@ -183,22 +183,22 @@ public class RoutingRulesController : ControllerBase
         return NoContent();
     }
 
-    private static string? Limpio(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-
-    // Límites del DDL (sin ellos, un tipo largo daba un 500), fechas coherentes y sin reglas
-    // repetidas: con la misma tienda, tipo, canal y prioridad, el resolutor coge siempre la de menor
-    // id y la otra no se usaría nunca. Con distinta prioridad sí es legítimo: es la de respaldo si
-    // la impresora de la primera está de baja.
+    // Tipo y canal, de los catálogos (ERP_SERCA docs/impresion/c_88, D-88.17; sin ellos la base lo rechaza
+    // con un 500), fechas coherentes y sin reglas repetidas: con la misma tienda, tipo, canal y prioridad, el
+    // resolutor coge siempre la de menor id y la otra no se usaría nunca. Con distinta prioridad sí es
+    // legítimo: es la de respaldo si la impresora de la primera está de baja.
     private async Task<(int Estado, string Error)?> ValidarAsync(
         int? id, int priority, int? storeId, string? documentType, string? channel, bool isActive,
         DateTimeOffset validFrom, DateTimeOffset? validTo, CancellationToken cancellationToken)
     {
         if (priority < 0)
             return (StatusCodes.Status400BadRequest, "La prioridad no puede ser negativa.");
-        if (Limpio(documentType)?.Length > 80)
-            return (StatusCodes.Status400BadRequest, "El tipo de documento no puede superar 80 caracteres.");
-        if (Limpio(channel)?.Length > 40)
-            return (StatusCodes.Status400BadRequest, "El canal no puede superar 40 caracteres.");
+        var tipo = Catalogos.Normalizar(documentType);
+        if (tipo is not null && !await _dbContext.DocumentTypes.AnyAsync(t => t.Code == tipo && t.IsActive, cancellationToken))
+            return (StatusCodes.Status400BadRequest, $"Tipo de documento no válido: {await ActivosAsync(_dbContext.DocumentTypes.Where(t => t.IsActive).Select(t => t.Code), cancellationToken)}, o vacío para cualquiera.");
+        var canal = Catalogos.Normalizar(channel);
+        if (canal is not null && !await _dbContext.Channels.AnyAsync(c => c.Code == canal && c.IsActive, cancellationToken))
+            return (StatusCodes.Status400BadRequest, $"Canal no válido: {await ActivosAsync(_dbContext.Channels.Where(c => c.IsActive).Select(c => c.Code), cancellationToken)}, o vacío para cualquiera.");
         if (validTo is not null && validTo <= validFrom)
             return (StatusCodes.Status400BadRequest, "La fecha de fin tiene que ser posterior a la de inicio.");
         if (!isActive)
@@ -217,6 +217,9 @@ public class RoutingRulesController : ControllerBase
             : (StatusCodes.Status409Conflict,
                 $"Ya hay una regla igual (#{igual.RuleId}) con la misma prioridad: una de las dos no se usaría nunca.");
     }
+
+    private static async Task<string> ActivosAsync(IQueryable<string> codigos, CancellationToken cancellationToken) =>
+        string.Join(", ", await codigos.OrderBy(c => c).ToListAsync(cancellationToken));
 }
 
 public record CreateRoutingRuleRequest(

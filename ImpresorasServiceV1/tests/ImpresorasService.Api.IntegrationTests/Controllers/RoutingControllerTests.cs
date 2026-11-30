@@ -18,7 +18,7 @@ public sealed class RoutingControllerTests : IntegrationTestBase
     public async Task Resolve_WhenNoRules_Returns404WithRouteNotFound()
     {
         await Factory.ResetDatabaseAsync();
-        var request = new { storeId = 1, documentType = "FACTURA", channel = "DEFAULT" };
+        var request = new { storeId = 1, documentType = "A", channel = "GENERAL" };
 
         var response = await Client.PostAsJsonAsync("/api/routing/resolve", request);
 
@@ -34,7 +34,7 @@ public sealed class RoutingControllerTests : IntegrationTestBase
         await Factory.ResetDatabaseAsync();
         var printer = await CreatePrinterAsync();
         await CreateGlobalRuleAsync(printer.PrinterId);
-        var request = new { storeId = 1, documentType = "FACTURA", channel = "DEFAULT" };
+        var request = new { storeId = 1, documentType = "A", channel = "GENERAL" };
 
         var response = await Client.PostAsJsonAsync("/api/routing/resolve", request);
 
@@ -51,10 +51,10 @@ public sealed class RoutingControllerTests : IntegrationTestBase
         await Factory.ResetDatabaseAsync();
         var p1 = await CreatePrinterAsync("P1", 1);
         var p2 = await CreatePrinterAsync("P2", 1);
-        var ganadora = await CreateRuleAsync(p1.PrinterId, storeId: 1, documentType: "FACTURA", channel: "DEFAULT", priority: 10);
+        var ganadora = await CreateRuleAsync(p1.PrinterId, storeId: 1, documentType: "A", channel: "GENERAL", priority: 10);
         await CreateRuleAsync(p2.PrinterId, storeId: 1, documentType: null, channel: null, priority: 5);
 
-        var request = new { storeId = 1, documentType = "FACTURA", channel = "DEFAULT" };
+        var request = new { storeId = 1, documentType = "A", channel = "GENERAL" };
         var response = await Client.PostAsJsonAsync("/api/routing/resolve", request);
 
         response.EnsureSuccessStatusCode();

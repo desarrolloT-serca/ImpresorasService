@@ -1,5 +1,6 @@
 using ImpresorasService.Application.Abstractions;
 using ImpresorasService.Application.Models;
+using ImpresorasService.Domain.Entities;
 using ImpresorasService.Infrastructure.Options;
 using ImpresorasService.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -113,17 +114,20 @@ public class ErpJobSourceAdapter : IJobSourceAdapter
             byte[]? pdf = row.PdfBlob is { Length: > 0 } ? row.PdfBlob : null;
             string? pdfError = null;
 
+            var pdfRetrying = false;
             if (pdf is null && !string.IsNullOrWhiteSpace(row.PdfUrl))
             {
                 (pdf, pdfError, var retry) = await DownloadPdfAsync(Http, row.PdfUrl, _options.PdfUrlHosts, cancellationToken);
                 // Fallo pasajero (red, timeout, 5xx): sin ack; se reintenta cuando expire el lease. No para
-                // siempre: pasado el plazo queda en Error y a la vista en la cola (auditoría L16).
+                // siempre: pasado el plazo queda en Error (auditoría L16). Mientras, el trabajo ya se ve en
+                // la cola con el motivo (decisión del usuario, 27/11/2026: 10 min a ciegas es demasiado).
                 if (retry && now - row.CreatedAtUtc < PdfUrlRetryWindow)
                 {
                     _logger.LogWarning("Origen: no se pudo descargar el PDF de la fila {Id}; se reintentará. {Error}", row.Id, pdfError);
-                    continue;
+                    pdfError += $" Se sigue intentando hasta {PdfUrlRetryWindow.TotalMinutes:0} min después de llegar.";
+                    pdfRetrying = true;
                 }
-                if (retry)
+                else if (retry)
                     pdfError += $" Se dejó de reintentar tras {PdfUrlRetryWindow.TotalMinutes:0} min.";
             }
             else if (pdf is null)
@@ -137,14 +141,19 @@ public class ErpJobSourceAdapter : IJobSourceAdapter
 
             jobs.Add(new IncomingPrintJob(
                 SourceJobId: row.Id,
-                SourceSystem: _sourceSystem,
+                // La aplicación que lo mandó (D-88.16); Source:SourceSystem solo si la fila no lo dice.
+                SourceSystem: string.IsNullOrWhiteSpace(row.SourceSystem) ? _sourceSystem : row.SourceSystem.Trim(),
                 ExternalJobId: row.ExternalJobId,
                 StoreId: row.StoreId,
                 DocumentType: row.DocumentType,
-                Channel: string.IsNullOrWhiteSpace(row.Channel) ? "DEFAULT" : row.Channel,
+                Channel: string.IsNullOrWhiteSpace(row.Channel) ? Catalogos.CanalPorDefecto : row.Channel,
                 PdfBlob: pdf ?? [],
                 CreatedAtUtc: row.CreatedAtUtc,
-                PdfError: pdfError));
+                PdfError: pdfError,
+                PdfRetrying: pdfRetrying,
+                CodEmp: row.CodEmp,
+                NumDocumento: row.NumDocumento,
+                Papel: row.Papel));
         }
 
         _logger.LogInformation("Ingesta ERP: reclamados {Count} trabajos pendientes.", jobs.Count);
@@ -188,7 +197,10 @@ public class ErpJobSourceAdapter : IJobSourceAdapter
         }
         catch (Exception ex) when ((ex is HttpRequestException or TaskCanceledException) && !ct.IsCancellationRequested)
         {
-            return (null, $"Sin respuesta de {uri.Host}: {ex.Message}", true);
+            // «A task was canceled» no le dice nada a nadie: es el plazo, que se agotó.
+            return (null, ex is TaskCanceledException
+                ? $"{uri.Host} no respondió en {http.Timeout.TotalSeconds:0} s."
+                : $"Sin respuesta de {uri.Host}: {ex.Message}", true);
         }
     }
 

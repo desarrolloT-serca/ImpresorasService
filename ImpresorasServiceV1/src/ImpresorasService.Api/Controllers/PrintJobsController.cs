@@ -52,7 +52,8 @@ public class PrintJobsController : ControllerBase
         [FromQuery] string? printerIds,
         [FromQuery] string? documentTypes,
         [FromQuery] string? marks,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        [FromQuery] int? numDocumento = null)
     {
         // Búsqueda avanzada (27/10/2026). Listas separadas por comas, como las manda la web.
         int[]? impresoras = null;
@@ -112,6 +113,9 @@ public class PrintJobsController : ControllerBase
             query = query.Where(x => EF.Functions.Like(x.ExternalJobId, $"%{needle}%"));
         }
 
+        // El documento por su número (D-88.4), sin buscarlo dentro del texto de external_job_id.
+        if (numDocumento.HasValue)
+            query = query.Where(x => x.NumDocumento == numDocumento.Value);
         if (impresoras is not null)
             query = query.Where(x => x.PrinterId.HasValue && impresoras.Contains(x.PrinterId.Value));
         if (tipos is not null)
@@ -163,6 +167,11 @@ public class PrintJobsController : ControllerBase
                 job.PrinterId,
                 PrinterName = printer == null ? null : printer.PrinterName,
                 job.DocumentType,
+                job.Channel,
+                job.SourceSystem,
+                job.CodEmp,
+                job.NumDocumento,
+                job.Papel,
                 job.Status,
                 job.AttemptCount,
                 job.LastErrorCode,
@@ -272,6 +281,7 @@ public class PrintJobsController : ControllerBase
             .Select(j => new
             {
                 j.JobId, j.ExternalJobId, j.StoreId, j.DocumentType, j.Channel, j.Status, j.PrinterId,
+                j.SourceSystem, j.CodEmp, j.NumDocumento, j.Papel,
                 j.DivertedFromPrinterId, j.IppJobId, j.AttemptCount, j.NextRetryAtUtc, j.LastErrorCode,
                 j.LastErrorMessage, j.CreatedAtUtc, j.UpdatedAtUtc, j.LastRequeuedAtUtc,
                 HasPdf = j.PdfBlob != null
@@ -298,6 +308,7 @@ public class PrintJobsController : ControllerBase
         return Ok(new
         {
             job.JobId, job.ExternalJobId, job.StoreId, job.DocumentType, job.Channel, job.Status,
+            job.SourceSystem, job.CodEmp, job.NumDocumento, job.Papel,
             job.PrinterId,
             PrinterName = job.PrinterId is int p && nombres.TryGetValue(p, out var n) ? n : null,
             job.DivertedFromPrinterId,
@@ -359,7 +370,7 @@ public class PrintJobsController : ControllerBase
         // La copia anterior se lee antes: reimprimir borra su número de trabajo en la impresora.
         var anterior = await _dbContext.PrintJobs.AsNoTracking()
             .Where(j => j.JobId == id)
-            .Select(j => new { j.Status, j.PrinterId, j.IppJobId, j.DocumentType, j.ExternalJobId })
+            .Select(j => new { j.Status, j.PrinterId, j.IppJobId, j.DocumentType, j.ExternalJobId, j.NumDocumento })
             .FirstOrDefaultAsync(cancellationToken);
         return await ResendAsync(
             () => _routingService.ReprintAsync(id, request.Reason, request.Note, CurrentActor(), cancellationToken),
@@ -368,7 +379,7 @@ public class PrintJobsController : ControllerBase
             // la nueva ya va a una impresora: si no, el documento se quedaría sin salir.
             anterior is { Status: PrintJobStatus.PrintedUnknown }
                 ? () => CancelarCopiaAnteriorAsync(id, anterior.PrinterId, anterior.IppJobId,
-                    anterior.DocumentType, anterior.ExternalJobId)
+                    anterior.DocumentType, anterior.ExternalJobId, anterior.NumDocumento)
                 : null);
     }
 
@@ -376,10 +387,10 @@ public class PrintJobsController : ControllerBase
     // copia anterior se quedaría en la impresora sin constancia (como M1 en el Worker). IPP ya tiene
     // su propio plazo (IppTimeoutMs).
     private async Task<(string? Codigo, string? Aviso)> CancelarCopiaAnteriorAsync(
-        Guid id, int? printerId, int? ippJobId, string documentType, string externalJobId)
+        Guid id, int? printerId, int? ippJobId, string documentType, string externalJobId, int? numDocumento)
     {
         var ct = CancellationToken.None;
-        var resultado = await CancelarEnImpresoraAsync(printerId, ippJobId, documentType, externalJobId, ct);
+        var resultado = await CancelarEnImpresoraAsync(printerId, ippJobId, documentType, externalJobId, numDocumento, ct);
         var (codigo, aviso) = resultado switch
         {
             null => ("SinNumero", "La copia anterior no tiene número en la impresora (salió por la cola de Windows o la impresora no lo dio): si sigue en su cola, cancélala allí o saldrán dos."),
@@ -662,7 +673,7 @@ public class PrintJobsController : ControllerBase
         var job = await _dbContext.PrintJobs
             .AsNoTracking()
             .Where(j => j.JobId == id)
-            .Select(j => new { j.StoreId, j.Status, j.PrinterId, j.IppJobId, j.DocumentType, j.ExternalJobId })
+            .Select(j => new { j.StoreId, j.Status, j.PrinterId, j.IppJobId, j.DocumentType, j.ExternalJobId, j.NumDocumento })
             .FirstOrDefaultAsync(cancellationToken);
 
         if (job is null)
@@ -721,7 +732,7 @@ public class PrintJobsController : ControllerBase
         // se recupera y duplica en silencio. Ya con el UPDATE hecho y sin transacción abierta: si no se
         // puede, el trabajo sigue cancelado aquí y el motivo queda en el evento y en la respuesta.
         var (enImpresora, aviso) = TextoAlCancelar(
-            await CancelarEnImpresoraAsync(job.PrinterId, job.IppJobId, job.DocumentType, job.ExternalJobId, CancellationToken.None),
+            await CancelarEnImpresoraAsync(job.PrinterId, job.IppJobId, job.DocumentType, job.ExternalJobId, job.NumDocumento, CancellationToken.None),
             oldStatus);
 
         _dbContext.PrintJobEvents.Add(new PrintJobEvent
@@ -746,7 +757,7 @@ public class PrintJobsController : ControllerBase
     /// nuestro. Null si no tiene número de trabajo (salió por la cola de Windows o no había salido).
     /// </summary>
     private async Task<CancelacionEnImpresora?> CancelarEnImpresoraAsync(
-        int? printerId, int? ippJobId, string documentType, string externalJobId, CancellationToken ct)
+        int? printerId, int? ippJobId, string documentType, string externalJobId, int? numDocumento, CancellationToken ct)
     {
         if (ippJobId is null)
             return null;
@@ -758,7 +769,7 @@ public class PrintJobsController : ControllerBase
                 .FirstOrDefaultAsync(ct);
         return _ipp is null || string.IsNullOrWhiteSpace(host)
             ? CancelacionEnImpresora.SinRespuesta
-            : await _ipp.CancelJobAsync(host, ippJobId.Value, IIppConfirmationService.JobNameFor(documentType, externalJobId), ct);
+            : await _ipp.CancelJobAsync(host, ippJobId.Value, IIppConfirmationService.JobNameFor(documentType, externalJobId, numDocumento), ct);
     }
 
     // Qué decir al cancelar a mano, para el evento y para quien lo pidió. Sin número: si pudo salir

@@ -19,11 +19,11 @@ public sealed class SourcePrintJobsControllerTests : IntegrationTestBase
     {
         var request = new
         {
-            sourceSystem = "ERP-TEST",
+            sourceSystem = "PRUEBA",
             externalJobId = $"JOB-{Guid.NewGuid():N}",
             storeId = 1,
-            documentType = "FACTURA",
-            channel = "DEFAULT",
+            documentType = "A",
+            channel = "GENERAL",
             pdfBlob = new byte[] { 0x25, 0x50, 0x44, 0x46 }
         };
 
@@ -42,10 +42,10 @@ public sealed class SourcePrintJobsControllerTests : IntegrationTestBase
         var externalId = $"JOB-{Guid.NewGuid():N}";
         var request = new
         {
-            sourceSystem = "ERP-TEST",
+            sourceSystem = "PRUEBA",
             externalJobId = externalId,
             storeId = 1,
-            documentType = "FACTURA",
+            documentType = "A",
             pdfBlob = new byte[] { 0x25, 0x50, 0x44, 0x46 }
         };
 

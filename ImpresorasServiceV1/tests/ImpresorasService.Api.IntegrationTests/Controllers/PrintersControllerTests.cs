@@ -524,7 +524,7 @@ public sealed class PrintersControllerTests : IntegrationTestBase
         var created = await CreatePrinterAsync(N("P1"), queue, 1);
         (await Client.PostAsJsonAsync("/api/routingrules", new
         {
-            priority = 10, storeId = (int?)1, documentType = N("T"), printerId = created.PrinterId,
+            priority = Random.Shared.Next(1_000, 1_000_000_000), storeId = (int?)1, documentType = "T", printerId = created.PrinterId,
             isActive = true, createdBy = "test"
         })).EnsureSuccessStatusCode();
 
