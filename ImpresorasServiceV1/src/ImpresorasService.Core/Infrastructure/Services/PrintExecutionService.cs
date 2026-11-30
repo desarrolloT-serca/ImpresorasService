@@ -366,7 +366,7 @@ public sealed class PrintExecutionService : IPrintExecutionService
             // Si la impresora ya abortó este documento al leerlo, esta vez como imagen (decisión D2).
             var comoImagen = await _db.PrintJobEvents.AnyAsync(
                 e => e.JobId == job.JobId && e.ErrorCode == "IPP_DOCUMENT_ERROR", ct);
-            porIp = await _ipp.PrintPdfAsync(printer.Host, pdf, IIppConfirmationService.JobNameFor(job.DocumentType, job.ExternalJobId), comoImagen, ct);
+            porIp = await _ipp.PrintPdfAsync(printer.Host, pdf, IIppConfirmationService.JobNameFor(job.DocumentType, job.ExternalJobId, job.NumDocumento), comoImagen, ct);
             if (porIp is { SinEnviar: false })
                 return porIp;
         }

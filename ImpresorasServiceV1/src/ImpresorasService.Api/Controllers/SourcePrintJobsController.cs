@@ -75,10 +75,20 @@ public class SourcePrintJobsController : ControllerBase
         [FromBody] CreateSourcePrintJobRequest request,
         CancellationToken cancellationToken)
     {
-        string sourceSystem = string.IsNullOrWhiteSpace(request.SourceSystem) ? "ERP-TEST" : request.SourceSystem;
+        string sourceSystem = Catalogos.Normalizar(request.SourceSystem) ?? Catalogos.OrigenPruebas;
         string externalJobId = string.IsNullOrWhiteSpace(request.ExternalJobId)
             ? $"JOB-{Guid.NewGuid():N}"
             : request.ExternalJobId;
+        // Valores de los catálogos (ERP_SERCA docs/impresion/c_88, D-88.17): sin esto la base lo rechaza con un
+        // 500. Se aceptan los transitorios (canal DEFAULT) mientras la pantalla de Pruebas anterior los mande.
+        var documentType = Catalogos.Normalizar(request.DocumentType);
+        var channel = Catalogos.Normalizar(request.Channel) ?? Catalogos.CanalPorDefecto;
+        if (documentType is null || !await _dbContext.DocumentTypes.AnyAsync(t => t.Code == documentType, cancellationToken))
+            return BadRequest(new { message = "Tipo de documento obligatorio y de la lista (A, P, C, T o AB)." });
+        if (!await _dbContext.Channels.AnyAsync(c => c.Code == channel, cancellationToken))
+            return BadRequest(new { message = $"Canal desconocido: {channel}." });
+        if (!await _dbContext.SourceSystems.AnyAsync(s => s.Code == sourceSystem, cancellationToken))
+            return BadRequest(new { message = $"Origen desconocido: {sourceSystem}." });
 
         bool existsInSource = await _dbContext.SourcePrintJobs
             .AsNoTracking()
@@ -105,8 +115,8 @@ public class SourcePrintJobsController : ControllerBase
             SourceSystem = sourceSystem,
             ExternalJobId = externalJobId,
             StoreId = request.StoreId,
-            DocumentType = string.IsNullOrWhiteSpace(request.DocumentType) ? "TICKET" : request.DocumentType,
-            Channel = string.IsNullOrWhiteSpace(request.Channel) ? "DEFAULT" : request.Channel,
+            DocumentType = documentType,
+            Channel = channel,
             PdfBlob = request.PdfBlob?.Length > 0 ? request.PdfBlob
                 : string.IsNullOrWhiteSpace(request.PdfUrl) ? MinimalPdf.Bytes : null,
             PdfUrl = string.IsNullOrWhiteSpace(request.PdfUrl) ? null : request.PdfUrl.Trim(),

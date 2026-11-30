@@ -1,5 +1,6 @@
 using ImpresorasService.Application.Abstractions;
 using ImpresorasService.Application.Models;
+using ImpresorasService.Domain.Entities;
 using ImpresorasService.Infrastructure.Options;
 using ImpresorasService.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -140,15 +141,19 @@ public class ErpJobSourceAdapter : IJobSourceAdapter
 
             jobs.Add(new IncomingPrintJob(
                 SourceJobId: row.Id,
-                SourceSystem: _sourceSystem,
+                // La aplicación que lo mandó (D-88.16); Source:SourceSystem solo si la fila no lo dice.
+                SourceSystem: string.IsNullOrWhiteSpace(row.SourceSystem) ? _sourceSystem : row.SourceSystem.Trim(),
                 ExternalJobId: row.ExternalJobId,
                 StoreId: row.StoreId,
                 DocumentType: row.DocumentType,
-                Channel: string.IsNullOrWhiteSpace(row.Channel) ? "DEFAULT" : row.Channel,
+                Channel: string.IsNullOrWhiteSpace(row.Channel) ? Catalogos.CanalPorDefecto : row.Channel,
                 PdfBlob: pdf ?? [],
                 CreatedAtUtc: row.CreatedAtUtc,
                 PdfError: pdfError,
-                PdfRetrying: pdfRetrying));
+                PdfRetrying: pdfRetrying,
+                CodEmp: row.CodEmp,
+                NumDocumento: row.NumDocumento,
+                Papel: row.Papel));
         }
 
         _logger.LogInformation("Ingesta ERP: reclamados {Count} trabajos pendientes.", jobs.Count);

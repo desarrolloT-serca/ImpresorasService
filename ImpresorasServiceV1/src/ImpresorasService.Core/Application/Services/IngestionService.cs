@@ -125,7 +125,10 @@ public class IngestionService
                 ExternalJobId = sourceJob.ExternalJobId,
                 StoreId = sourceJob.StoreId,
                 DocumentType = sourceJob.DocumentType,
-                Channel = string.IsNullOrWhiteSpace(sourceJob.Channel) ? "DEFAULT" : sourceJob.Channel,
+                Channel = string.IsNullOrWhiteSpace(sourceJob.Channel) ? Catalogos.CanalPorDefecto : sourceJob.Channel,
+                CodEmp = sourceJob.CodEmp,
+                NumDocumento = sourceJob.NumDocumento,
+                Papel = sourceJob.Papel,
                 PdfBlob = pdfFailed || waiting ? null : sourceJob.PdfBlob,
                 PdfSha256 = pdfFailed || waiting ? string.Empty : ComputeSha256(sourceJob.PdfBlob),
                 Status = waiting ? PrintJobStatus.RetryScheduled

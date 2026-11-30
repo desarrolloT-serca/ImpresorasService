@@ -202,11 +202,13 @@ public interface IIppConfirmationService
 
     /// <summary>
     /// El job-name con que se manda un trabajo a la impresora (como mucho 100 caracteres). El mismo al
-    /// mandarlo y al comprobar que un número de trabajo sigue siendo el nuestro antes de cancelarlo.
+    /// mandarlo y al comprobar que un número de trabajo sigue siendo el nuestro antes de cancelarlo. Con el
+    /// número del documento (D-88.4), «A 20430004», que es lo que se ve en el registro de la impresora; sin
+    /// él (las pruebas), el id externo.
     /// </summary>
-    static string JobNameFor(string documentType, string externalJobId)
+    static string JobNameFor(string documentType, string externalJobId, int? numDocumento = null)
     {
-        var nombre = $"{documentType} {externalJobId}";
+        var nombre = numDocumento is int numero ? $"{documentType} {numero}" : $"{documentType} {externalJobId}";
         return nombre.Length > 100 ? nombre[..100] : nombre;
     }
 }

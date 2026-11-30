@@ -45,6 +45,7 @@ es el registro de reimpresiones (`docs/PLAN.md` B10).
 
 ### Otras entidades
 - **RoutingRule**: prioridad + filtros (storeId, documentType, channel) → PrinterId
+- **Catálogos** (`printer_document_type`, `printer_channel`, `printer_source_system`; ERP_SERCA docs/impresion/c_88): los únicos valores de `document_type` (A, P, C, T, AB), `channel` (AD360, CALLCENTER, CARROCERIA, TIENDA, GENERAL) y `source_system` (ERPWEB, ERPPB, AD360, PRUEBA), con claves ajenas en la entrada, la cola y las reglas. La API los valida y los da en `GET /api/catalog`; en las pruebas salen de `HasData`. El trabajo lleva el documento en `cod_emp`, `num_documento` y `papel`, y la ingesta respeta el `source_system` de la fila
 - **Store**: un almacén del ERP; agrupa impresoras y tiene salud calculada. Solo lectura: `printer_store` es una vista sobre `gesserca.fdalmacen` (activa = sin fecha de baja); en las pruebas, una tabla que se siembra
 - **DashboardThreshold**: umbrales de salud (singleton, fila id=1)
 - **TelegramConfig**: config singleton (Enabled, BotToken, MinSeverity, CheckIntervalMinutes)

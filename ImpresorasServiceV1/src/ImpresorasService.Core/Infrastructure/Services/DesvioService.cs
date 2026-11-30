@@ -148,7 +148,7 @@ public sealed class DesvioService
             {
                 JobId = j.JobId, Status = j.Status, PrinterId = j.PrinterId, StoreId = j.StoreId, IppJobId = j.IppJobId,
                 DocumentType = j.DocumentType, ExternalJobId = j.ExternalJobId, LastErrorCode = j.LastErrorCode,
-                DivertedFromPrinterId = j.DivertedFromPrinterId
+                DivertedFromPrinterId = j.DivertedFromPrinterId, NumDocumento = j.NumDocumento
             })
             .FirstOrDefaultAsync(ct)
             ?? throw new KeyNotFoundException($"Job {jobId} no encontrado.");
@@ -193,7 +193,7 @@ public sealed class DesvioService
             var resultado = job.IppJobId is null || _ipp is null || string.IsNullOrWhiteSpace(original.Host)
                 ? (CancelacionEnImpresora?)null
                 : await _ipp.CancelJobAsync(original.Host, job.IppJobId.Value,
-                    IIppConfirmationService.JobNameFor(job.DocumentType, job.ExternalJobId), CancellationToken.None);
+                    IIppConfirmationService.JobNameFor(job.DocumentType, job.ExternalJobId, job.NumDocumento), CancellationToken.None);
             cancelacion = resultado?.ToString() ?? "SinNumero";
             if (resultado == CancelacionEnImpresora.YaSalio)
                 return await MarcarImpresoAsync(job, original, actor, actorType);

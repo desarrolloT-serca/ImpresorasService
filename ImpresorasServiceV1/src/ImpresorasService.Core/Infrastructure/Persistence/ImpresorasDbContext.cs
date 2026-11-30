@@ -157,6 +157,9 @@ public class ImpresorasDbContext : DbContext
     public DbSet<TelegramChat> TelegramChats => Set<TelegramChat>();
     public DbSet<StoreAlertState> StoreAlertStates => Set<StoreAlertState>();
     public DbSet<WorkerLock> WorkerLocks => Set<WorkerLock>();
+    public DbSet<DocumentTypeEntry> DocumentTypes => Set<DocumentTypeEntry>();
+    public DbSet<ChannelEntry> Channels => Set<ChannelEntry>();
+    public DbSet<SourceSystemEntry> SourceSystems => Set<SourceSystemEntry>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -186,18 +189,24 @@ public class ImpresorasDbContext : DbContext
             entity.Property(x => x.UpdatedAtUtc).HasColumnName("updated_at_utc");
             entity.Property(x => x.LastRequeuedAtUtc).HasColumnName("last_requeued_at_utc");
             entity.Property(x => x.DivertedFromPrinterId).HasColumnName("diverted_from_printer_id");
+            entity.Property(x => x.CodEmp).HasColumnName("cod_emp");
+            entity.Property(x => x.NumDocumento).HasColumnName("num_documento");
+            entity.Property(x => x.Papel).HasColumnName("papel").HasMaxLength(80);
             // Sin token de concurrencia a propósito: la exclusión entre procesos la da el estado en el
             // WHERE del UPDATE (PrintExecutionService.TryTransitionAsync).
             entity.Property(x => x.SourceSystem).HasMaxLength(50).IsRequired();
             entity.Property(x => x.ExternalJobId).HasMaxLength(120).IsRequired();
             entity.Property(x => x.DocumentType).HasMaxLength(80).IsRequired();
-            entity.Property(x => x.Channel).HasMaxLength(40).HasDefaultValue("DEFAULT");
+            entity.Property(x => x.Channel).HasMaxLength(40).HasDefaultValue(Catalogos.CanalPorDefecto);
             entity.Property(x => x.PdfSha256).HasMaxLength(64).IsRequired();
             entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(40).IsRequired();
             entity.Property(x => x.PrinterId);
             entity.Property(x => x.LastErrorCode).HasMaxLength(60);
             entity.Property(x => x.LastErrorMessage).HasMaxLength(1000);
             entity.HasIndex(x => new { x.SourceSystem, x.ExternalJobId }).IsUnique();
+            // Un trabajo por papel y documento (D-88.4), como ix_printer_print_job_documento de la base.
+            entity.HasIndex(x => new { x.CodEmp, x.DocumentType, x.NumDocumento, x.Papel }).IsUnique()
+                .HasFilter("num_documento IS NOT NULL").HasDatabaseName("ix_printer_print_job_documento");
             entity.HasIndex(x => new { x.Status, x.NextRetryAtUtc });
         });
 
@@ -248,6 +257,9 @@ public class ImpresorasDbContext : DbContext
             entity.Property(x => x.ClaimedBy).HasColumnName("claimed_by");
             entity.Property(x => x.ClaimedUntilUtc).HasColumnName("claimed_until_utc");
             entity.Property(x => x.ClaimToken).HasColumnName("claim_token");
+            entity.Property(x => x.CodEmp).HasColumnName("cod_emp");
+            entity.Property(x => x.NumDocumento).HasColumnName("num_documento");
+            entity.Property(x => x.Papel).HasColumnName("papel").HasMaxLength(80);
             entity.Property(x => x.SourceSystem).HasMaxLength(50).IsRequired();
             entity.Property(x => x.ExternalJobId).HasMaxLength(120).IsRequired();
             entity.Property(x => x.DocumentType).HasMaxLength(80).IsRequired();
@@ -359,6 +371,36 @@ public class ImpresorasDbContext : DbContext
                 .OnDelete(DeleteBehavior.Restrict);
 
             entity.HasIndex(x => new { x.IsActive, x.Priority, x.StoreId, x.DocumentType, x.Channel });
+        });
+
+        // Catálogos (migración 2026-11-30-tipos-canales.sql). Los valores, sembrados también aquí: en
+        // PostgreSQL no se usa (el esquema no sale del modelo); en las pruebas, EnsureCreated los crea.
+        modelBuilder.Entity<DocumentTypeEntry>(entity =>
+        {
+            entity.ToTable("printer_document_type");
+            entity.HasKey(x => x.Code);
+            entity.Property(x => x.Code).HasColumnName("code").HasMaxLength(10);
+            entity.Property(x => x.Name).HasColumnName("name").HasMaxLength(60).IsRequired();
+            entity.Property(x => x.IsActive).HasColumnName("is_active");
+            entity.HasData(Catalogos.TiposDocumento);
+        });
+        modelBuilder.Entity<ChannelEntry>(entity =>
+        {
+            entity.ToTable("printer_channel");
+            entity.HasKey(x => x.Code);
+            entity.Property(x => x.Code).HasColumnName("code").HasMaxLength(40);
+            entity.Property(x => x.Name).HasColumnName("name").HasMaxLength(60).IsRequired();
+            entity.Property(x => x.IsActive).HasColumnName("is_active");
+            entity.HasData(Catalogos.Canales);
+        });
+        modelBuilder.Entity<SourceSystemEntry>(entity =>
+        {
+            entity.ToTable("printer_source_system");
+            entity.HasKey(x => x.Code);
+            entity.Property(x => x.Code).HasColumnName("code").HasMaxLength(50);
+            entity.Property(x => x.Name).HasColumnName("name").HasMaxLength(60).IsRequired();
+            entity.Property(x => x.IsActive).HasColumnName("is_active");
+            entity.HasData(Catalogos.Origenes);
         });
 
         // En PostgreSQL printer_store es una vista sobre gesserca.fdalmacen (crear-esquema.sql). ToTable y no

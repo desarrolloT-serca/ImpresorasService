@@ -9,7 +9,12 @@ public class PrintJob
     public string ExternalJobId { get; set; } = string.Empty;
     public int StoreId { get; set; }
     public string DocumentType { get; set; } = string.Empty;
-    public string Channel { get; set; } = "DEFAULT";
+    public string Channel { get; set; } = Catalogos.CanalPorDefecto;
+    // El documento del ERP (ERP_SERCA docs/impresion/c_88, D-88.4): empresa, número (num_alb, num_presu,
+    // num_abo o num_traspaso) y papel (el informe del generador). Null en las pruebas.
+    public short? CodEmp { get; set; }
+    public int? NumDocumento { get; set; }
+    public string? Papel { get; set; }
     public byte[]? PdfBlob { get; set; }
     public string PdfSha256 { get; set; } = string.Empty;
     public PrintJobStatus Status { get; set; } = PrintJobStatus.Pending;
