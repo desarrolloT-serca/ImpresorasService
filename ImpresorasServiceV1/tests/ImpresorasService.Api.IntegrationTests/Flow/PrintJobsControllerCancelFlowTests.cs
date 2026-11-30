@@ -24,7 +24,7 @@ internal sealed class DummyRoutingService : IRoutingService
     public Task<RouteResult> TryRetryRouteAsync(Guid jobId, CancellationToken cancellationToken = default, string? actorId = null)
         => throw new NotImplementedException();
 
-    public Task<RouteResult> ReprintAsync(Guid jobId, string? reason, string? note, string? actorId, CancellationToken cancellationToken = default)
+    public Task<RouteResult> ReprintAsync(Guid jobId, string? reason, string? note, string? actorId, CancellationToken cancellationToken = default, byte[]? pdfNuevo = null)
         => throw new NotImplementedException();
 
     public Task TryRouteBatchAsync(IReadOnlyList<Guid> jobIds, CancellationToken cancellationToken = default)

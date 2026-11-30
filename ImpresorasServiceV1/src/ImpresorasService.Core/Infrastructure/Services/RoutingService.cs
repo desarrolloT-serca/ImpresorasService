@@ -97,7 +97,10 @@ public class RoutingService : IRoutingService
     /// con quién, en un evento REPRINT. Sin PDF (retención) no se puede: lo vuelve a mandar el ERP.
     /// </summary>
     public async Task<RouteResult> ReprintAsync(
-        Guid jobId, string? reason, string? note, string? actorId, CancellationToken cancellationToken = default)
+        Guid jobId, string? reason, string? note, string? actorId, CancellationToken cancellationToken = default,
+        // El documento al día (ERP_SERCA c_88, F5.4): el ERP manda una URL nueva y se reimprime la
+        // última versión, no la del primer envío. Sin él, el PDF guardado.
+        byte[]? pdfNuevo = null)
     {
         if (reason is null || !ReprintReasons.TryGetValue(reason, out var reasonText))
             throw new InvalidOperationException("Motivo de reimpresión no válido.");
@@ -110,16 +113,18 @@ public class RoutingService : IRoutingService
         var job = await ReadJobAsync(jobId, cancellationToken);
         if (!ReprintableStatuses.Contains(job.Status))
             throw new InvalidOperationException("Solo se reimprime lo que ya salió (impreso o sin confirmar).");
-        if (!await HasPdfAsync(jobId, cancellationToken))
+        if (pdfNuevo is null && !await HasPdfAsync(jobId, cancellationToken))
             throw new InvalidOperationException(SinPdf);
 
         job = await ResetForResendAsync(job, new PrintJobEvent
         {
             EventType = ReprintEvent,
             ActorId = actorId,
-            Message = $"Reimpresión: {reasonText}{(note is null ? "" : $" ({note})")}. Ya había salido: puede quedar duplicado.",
-            MetadataJson = JsonSerializer.Serialize(new { reason, note, printerId = job.PrinterId })
-        }, cancellationToken);
+            Message = $"Reimpresión: {reasonText}{(note is null ? "" : $" ({note})")}"
+                + (pdfNuevo is null ? "" : ", con el documento al día")
+                + ". Ya había salido: puede quedar duplicado.",
+            MetadataJson = JsonSerializer.Serialize(new { reason, note, printerId = job.PrinterId, documentoAlDia = pdfNuevo is not null })
+        }, cancellationToken, pdfNuevo);
 
         return await TryRouteJobInternalAsync(job, cancellationToken);
     }
@@ -131,12 +136,23 @@ public class RoutingService : IRoutingService
     /// PDF: si la retención lo borró entre la comprobación y aquí, no se reenvía (auditoría L6). El
     /// UPDATE y su evento, juntos o ninguno: una copia nunca queda sin registrar (auditoría L3).
     /// </summary>
-    private async Task<PrintJob> ResetForResendAsync(PrintJob job, PrintJobEvent evento, CancellationToken cancellationToken)
+    private async Task<PrintJob> ResetForResendAsync(PrintJob job, PrintJobEvent evento, CancellationToken cancellationToken,
+        byte[]? pdfNuevo = null)
     {
         var previousStatus = job.Status;
         var resetAt = DateTimeOffset.UtcNow;
 
         await using var tx = await _db.Database.BeginTransactionAsync(cancellationToken);
+        var fila = _db.PrintJobs.Where(x => x.JobId == job.JobId && x.Status == previousStatus);
+        // Con el documento nuevo, se guarda con su huella en la misma transacción que el reinicio (si el
+        // trabajo cambió de estado entre medias, se deshace todo); sin él, tiene que seguir el guardado.
+        if (pdfNuevo is not null)
+        {
+            var huella = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(pdfNuevo)).ToLowerInvariant();
+            await fila.ExecuteUpdateAsync(s => s
+                .SetProperty(x => x.PdfBlob, pdfNuevo)
+                .SetProperty(x => x.PdfSha256, huella), cancellationToken);
+        }
         var reset = await _db.PrintJobs
             .Where(x => x.JobId == job.JobId && x.Status == previousStatus && x.PdfBlob != null)
             .ExecuteUpdateAsync(s => s
