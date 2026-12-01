@@ -14,9 +14,11 @@ public interface IRoutingService
 
     /// <summary>
     /// Reimpresión de algo que ya salió (PrintedConfirmed o PrintedUnknown), con motivo obligatorio
-    /// y registrada como evento REPRINT con quién la pidió.
+    /// y registrada como evento REPRINT con quién la pidió. Con <paramref name="pdfNuevo"/>, ese documento
+    /// sustituye al guardado (la última versión, ERP_SERCA c_88 F5.4).
     /// </summary>
-    Task<RouteResult> ReprintAsync(Guid jobId, string? reason, string? note, string? actorId, CancellationToken cancellationToken = default);
+    Task<RouteResult> ReprintAsync(Guid jobId, string? reason, string? note, string? actorId, CancellationToken cancellationToken = default,
+        byte[]? pdfNuevo = null);
 
     /// <summary>
     /// Enruta todos los trabajos Pending del lote con una sola carga de reglas/impresoras.

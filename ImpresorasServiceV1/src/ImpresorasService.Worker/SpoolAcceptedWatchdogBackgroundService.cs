@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using ImpresorasService.Application.Abstractions;
 using ImpresorasService.Domain;
 using ImpresorasService.Domain.Entities;
@@ -91,29 +92,21 @@ public sealed class SpoolAcceptedWatchdogBackgroundService : BackgroundService
         // También los que quedaron «Sin confirmar» por impresora parada u ocupada: se siguen vigilando un día
         // por si salen al recuperarse (o los cancelan en el panel). Antes se dejaban de mirar y un trabajo que
         // sí salió al reponer el papel se quedaba sin confirmar (ERP_SERCA docs/72, 10/11/2026).
+        // Sin inanición (ERP_SERCA docs/impresion/c_88 §7): antes, los 50 más antiguos de todas las
+        // impresoras; los que hay que seguir esperando (parada, ocupada, «Sin confirmar» vigilado un día)
+        // no cambian UpdatedAtUtc y ocupaban siempre esas plazas, y uno recién aceptado no se confirmaba
+        // nunca (con D-88.7, el albarán no quedaría impreso). Ahora: los que esperan confirmación y los
+        // «Sin confirmar», por separado, y un tope por impresora, los primeros por delante.
         var desdeVigilancia = now - VigilanciaSinConfirmar;
-        var candidates = await db.PrintJobs
-            .AsNoTracking()
-            .Where(j => ((j.Status == PrintJobStatus.SpoolAccepted || j.Status == PrintJobStatus.PrinterBlocked)
-                    || (j.Status == PrintJobStatus.PrintedUnknown
-                        && (j.LastErrorCode == StoppedTimeout || j.LastErrorCode == ProcessingTimeout)
-                        && j.UpdatedAtUtc >= desdeVigilancia))
-                && j.UpdatedAtUtc <= thresholdUtc)
-            .OrderBy(j => j.UpdatedAtUtc)
-            .Select(j => new WatchdogJob
-            {
-                JobId          = j.JobId,
-                PrinterId      = j.PrinterId,
-                Status         = j.Status,
-                UpdatedAtUtc   = j.UpdatedAtUtc,
-                LeidoAtUtc     = j.UpdatedAtUtc,
-                LastErrorCode  = j.LastErrorCode,
-                LastErrorMessage = j.LastErrorMessage,
-                NextRetryAtUtc = j.NextRetryAtUtc,
-                IppJobId       = j.IppJobId,
-            })
-            .Take(batchSize)
-            .ToListAsync(ct);
+        var aceptados = await Vigilables(db.PrintJobs.Where(j =>
+            (j.Status == PrintJobStatus.SpoolAccepted || j.Status == PrintJobStatus.PrinterBlocked) && j.UpdatedAtUtc <= thresholdUtc), ct);
+        var sinConfirmar = await Vigilables(db.PrintJobs.Where(j => j.Status == PrintJobStatus.PrintedUnknown
+            && (j.LastErrorCode == StoppedTimeout || j.LastErrorCode == ProcessingTimeout)
+            && j.UpdatedAtUtc >= desdeVigilancia && j.UpdatedAtUtc <= thresholdUtc), ct);
+        var candidates = aceptados.Concat(sinConfirmar)
+            .GroupBy(j => j.PrinterId)
+            .SelectMany(g => g.Take(batchSize))
+            .ToList();
 
         if (candidates.Count == 0)
             return;
@@ -122,6 +115,25 @@ public sealed class SpoolAcceptedWatchdogBackgroundService : BackgroundService
         var printerHosts = await LoadPrinterHostsAsync(db, candidates, ct);
         var ippResults = await QueryIppForPrintersAsync(printerHosts, ct);
 
+        // Lo que salió por IP se confirma por su número de trabajo; si la impresora ya no lo recuerda,
+        // por su estado, como lo que salió por la cola de Windows. Las impresoras en paralelo (una lenta
+        // no retiene a las demás) y los trabajos de cada una en orden, para no saturarla.
+        var porTrabajos = new ConcurrentDictionary<Guid, IppQueryResult?>();
+        using (var tope = new SemaphoreSlim(Math.Max(1, _options.Value.MaxImpresorasALaVez)))
+            await Task.WhenAll(candidates.GroupBy(j => j.PrinterId).Select(async g =>
+            {
+                await tope.WaitAsync(ct);
+                try
+                {
+                    foreach (var job in g)
+                        porTrabajos[job.JobId] = await QueryJobAsync(job, printerHosts, ct);
+                }
+                finally
+                {
+                    tope.Release();
+                }
+            }));
+
         // Solo los jobs que ApplyOutcome ha cambiado. Contar sobre `candidates` mezclaba los
         // ignorados con los procesados: "Recuperados" acababa contando los que seguían esperando.
         var changed = new List<(WatchdogJob Job, PrintJobStatus OldStatus)>();
@@ -129,9 +141,7 @@ public sealed class SpoolAcceptedWatchdogBackgroundService : BackgroundService
         foreach (var job in candidates)
         {
             var oldStatus = job.Status;
-            // Lo que salió por IP se confirma por su número de trabajo; si la impresora ya no lo
-            // recuerda, por su estado, como lo que salió por la cola de Windows.
-            var porTrabajo = await QueryJobAsync(job, printerHosts, ct);
+            var porTrabajo = porTrabajos[job.JobId];
             var impresora = ResolveIppResult(job, printerHosts, ippResults);
             var ippResult = ConMotivoDeLaImpresora(porTrabajo, impresora) ?? impresora;
             job.PorTrabajo = porTrabajo is not null;
@@ -190,6 +200,28 @@ public sealed class SpoolAcceptedWatchdogBackgroundService : BackgroundService
             "Watchdog: {Changed}/{Total} jobs actualizados — Confirmados={Confirmed} Bloqueados={Blocked} Recuperados={Recovered} Desconocidos={Unknown} (maxAge={MaxAge}s).",
             applied.Count, candidates.Count, confirmed, blocked, recovered, unknown, maxAgeSeconds);
     }
+
+    // ponytail: tope fijo por vuelta para no leer sin fin en un apagón largo; los más antiguos primero.
+    internal const int MaxVigiladosPorVuelta = 2000;
+
+    // Proyectar solo campos escalares: PdfBlob se excluye deliberadamente para evitar OOM.
+    private static Task<List<WatchdogJob>> Vigilables(IQueryable<PrintJob> q, CancellationToken ct) => q
+        .AsNoTracking()
+        .OrderBy(j => j.UpdatedAtUtc)
+        .Take(MaxVigiladosPorVuelta)
+        .Select(j => new WatchdogJob
+        {
+            JobId            = j.JobId,
+            PrinterId        = j.PrinterId,
+            Status           = j.Status,
+            UpdatedAtUtc     = j.UpdatedAtUtc,
+            LeidoAtUtc       = j.UpdatedAtUtc,
+            LastErrorCode    = j.LastErrorCode,
+            LastErrorMessage = j.LastErrorMessage,
+            NextRetryAtUtc   = j.NextRetryAtUtc,
+            IppJobId         = j.IppJobId,
+        })
+        .ToListAsync(ct);
 
     private static async Task<Dictionary<int, (string Host, bool? IppSupported)>> LoadPrinterHostsAsync(
         ImpresorasDbContext db,

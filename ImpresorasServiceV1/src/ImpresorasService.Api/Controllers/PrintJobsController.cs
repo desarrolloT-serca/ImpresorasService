@@ -363,17 +363,29 @@ public class PrintJobsController : ControllerBase
     /// </summary>
     [HttpPost("{id:guid}/reprint")]
     [Authorize(Policy = "StoreManagerOrAdmin")]
-    public async Task<IActionResult> Reprint(Guid id, [FromBody] ReprintRequest request, CancellationToken cancellationToken)
+    public async Task<IActionResult> Reprint(Guid id, [FromBody] ReprintRequest request, CancellationToken cancellationToken,
+        [FromServices] Microsoft.Extensions.Options.IOptions<ImpresorasService.Infrastructure.Options.SourceOptions>? origen = null)
     {
         if (await ForbidOutsideStoreAsync(id, cancellationToken) is { } denied)
             return denied;
+        // La última versión (ERP_SERCA c_88, F5.4): el ERP manda la URL firmada del documento al día y se
+        // descarga ahora, antes de tocar el trabajo; si no se puede, no se reimprime y se dice por qué.
+        byte[]? pdfNuevo = null;
+        if (!string.IsNullOrWhiteSpace(request.PdfUrl))
+        {
+            var (pdf, error, _) = await ImpresorasService.Infrastructure.Adapters.ErpJobSourceAdapter.DescargarPdfAsync(
+                request.PdfUrl, origen?.Value.PdfUrlHosts ?? [], cancellationToken);
+            if (pdf is null)
+                return BadRequest(new { error = $"No se pudo descargar el documento al día: {error}" });
+            pdfNuevo = pdf;
+        }
         // La copia anterior se lee antes: reimprimir borra su número de trabajo en la impresora.
         var anterior = await _dbContext.PrintJobs.AsNoTracking()
             .Where(j => j.JobId == id)
             .Select(j => new { j.Status, j.PrinterId, j.IppJobId, j.DocumentType, j.ExternalJobId, j.NumDocumento })
             .FirstOrDefaultAsync(cancellationToken);
         return await ResendAsync(
-            () => _routingService.ReprintAsync(id, request.Reason, request.Note, CurrentActor(), cancellationToken),
+            () => _routingService.ReprintAsync(id, request.Reason, request.Note, CurrentActor(), cancellationToken, pdfNuevo),
             // Si la anterior no se confirmó y sigue en la cola de la impresora, se cancela allí
             // (decisión del usuario, 27/10/2026): si no, al recuperarse salen las dos. Solo cuando
             // la nueva ya va a una impresora: si no, el documento se quedaría sin salir.
@@ -801,4 +813,5 @@ public class PrintJobsController : ControllerBase
 public record DivertRequest(bool AceptaDuplicado = false);
 
 /// <summary>Motivo: una clave de RoutingService.ReprintReasons; con «OTRO», la nota es obligatoria.</summary>
-public record ReprintRequest(string? Reason, string? Note);
+// PdfUrl: la del documento al día, que firma el ERP (c_88, F5.4); sin ella, el PDF guardado.
+public record ReprintRequest(string? Reason, string? Note, string? PdfUrl = null);

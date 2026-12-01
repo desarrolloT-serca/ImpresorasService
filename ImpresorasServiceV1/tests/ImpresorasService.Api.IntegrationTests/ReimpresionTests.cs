@@ -84,6 +84,27 @@ public sealed class ReimpresionTests
         Assert.Contains("ERP", ex.Message);
     }
 
+    // La última versión (ERP_SERCA c_88, F5.4): con el documento al día, ese sustituye al guardado, con su
+    // huella, también si la retención ya lo había borrado, y el evento lo dice.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Con_el_documento_al_dia_se_reimprime_ese(bool conPdfGuardado)
+    {
+        using var setup = SqliteTestDbHelper.CreateOpenSqliteInMemory();
+        var jobId = await SembrarAsync(setup.Db, PrintJobStatus.PrintedConfirmed, pdf: conPdfGuardado);
+        var nuevo = "%PDF-1.4 al dia"u8.ToArray();
+
+        var r = await Servicio(setup.Db).ReprintAsync(jobId, "PERDIDO", null, Jefe, default, nuevo);
+
+        Assert.True(r.Success);
+        setup.Db.ChangeTracker.Clear();
+        var job = await setup.Db.PrintJobs.SingleAsync();
+        Assert.Equal(nuevo, job.PdfBlob);
+        Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(nuevo)).ToLowerInvariant(), job.PdfSha256);
+        Assert.Contains("documento al día", (await setup.Db.PrintJobEvents.SingleAsync(e => e.EventType == RoutingService.ReprintEvent)).Message);
+    }
+
     [Theory]
     [InlineData(PrintJobStatus.PrintedConfirmed)]
     [InlineData(PrintJobStatus.PrintedUnknown)]

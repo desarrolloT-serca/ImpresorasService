@@ -160,6 +160,11 @@ public class ErpJobSourceAdapter : IJobSourceAdapter
         return jobs;
     }
 
+    /// <summary>La descarga de pdf_url con el cliente HTTP de la ingesta (reimpresión con el documento al día).</summary>
+    public static Task<(byte[]? Pdf, string? Error, bool Retry)> DescargarPdfAsync(
+        string url, IReadOnlyCollection<string> allowedHosts, CancellationToken ct) =>
+        DownloadPdfAsync(Http, url, allowedHosts, ct);
+
     /// <summary>
     /// Descarga el PDF de pdf_url. Retry=true: fallo pasajero, se vuelve a intentar más tarde; si no,
     /// el error es definitivo. Los mensajes no llevan la URL: con su id basta para bajarse el documento.
