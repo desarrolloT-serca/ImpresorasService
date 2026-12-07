@@ -89,7 +89,8 @@ public sealed record IppEstadoImpresora(
     /// <summary>
     /// Gravedad (las de <see cref="Domain.Connectivity.PrinterConnectivityState"/>) y texto en castellano de la
     /// última lectura (ERP_SERCA docs/72, R2). Por el sufijo de cada motivo (RFC 8011 §5.4.12): -error
-    /// o sin sufijo, crítica; -warning, aviso; -report, nada. Tóner por los umbrales de la pantalla
+    /// o sin sufijo, crítica; -warning, aviso, salvo el tambor (opc-*-warning), informativo (ERP_SERCA c_88
+    /// D-88.23); -report, nada. Tóner por los umbrales de la pantalla
     /// Umbrales (<see cref="UmbralToner"/>, 10/11/2026): aviso y crítico. Sin lectura o con más de
     /// <see cref="LecturaVieja"/>, neutral: no se sabe.
     /// </summary>
@@ -108,7 +109,11 @@ public sealed record IppEstadoImpresora(
         foreach (var motivo in (p.IppStateReasons ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
         {
             if (motivo.EndsWith("-report", StringComparison.OrdinalIgnoreCase)) continue;
-            Sube(motivo.EndsWith("-warning", StringComparison.OrdinalIgnoreCase) ? aviso : critica);
+            var avisa = motivo.EndsWith("-warning", StringComparison.OrdinalIgnoreCase);
+            // El tambor que avisa de su fin (opc-*-warning), solo informativo (ERP_SERCA c_88 D-88.23, 07/12/2026):
+            // sigue imprimiendo semanas. Sale en el texto, pero no pone en aviso la impresora ni la tienda.
+            if (!(avisa && motivo.StartsWith("opc-", StringComparison.OrdinalIgnoreCase)))
+                Sube(avisa ? aviso : critica);
             textos.Add(Domain.ErroresTrabajo.MotivoIpp(motivo) ?? motivo);
         }
         var consumibles = p.IppMarkersJson is null

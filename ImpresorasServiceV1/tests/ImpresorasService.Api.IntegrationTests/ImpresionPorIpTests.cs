@@ -371,7 +371,8 @@ public sealed class ImpresionPorIpTests
         Assert.Null(p.IppCheckedAtUtc);
     }
 
-    // R2: gravedad por el sufijo del motivo; tóner por los umbrales de Umbrales (por defecto 20 y 10 %).
+    // R2: gravedad por el sufijo del motivo, salvo el tambor que avisa (informativo, ERP_SERCA c_88 D-88.23);
+    // tóner por los umbrales de Umbrales (por defecto 20 y 10 %).
     [Theory]
     [InlineData(3, null, 83, "healthy", "Lista")]
     [InlineData(4, null, 83, "healthy", "Imprimiendo")]
@@ -381,7 +382,11 @@ public sealed class ImpresionPorIpTests
     [InlineData(3, null, 10, "critical", "BK al 10 %")]
     [InlineData(3, null, 6, "critical", "BK al 6 %")]
     [InlineData(3, null, -3, "healthy", "Lista")]                      // «queda algo»: no es un %
-    [InlineData(3, "opc-life-over-warning", 60, "warning", "El cartucho fotoconductor ha llegado al final de su vida útil")]
+    [InlineData(3, "opc-life-over-warning", 60, "healthy", "El cartucho fotoconductor ha llegado al final de su vida útil")] // tambor que avisa: informativo
+    [InlineData(3, "opc-life-over-warning", 14, "warning", "El cartucho fotoconductor ha llegado al final de su vida útil. BK al 14 %")]
+    [InlineData(3, "opc-life-over-error", 60, "critical", "El cartucho fotoconductor ha llegado al final de su vida útil")] // el tambor que ya falla
+    [InlineData(5, "opc-life-over-warning", 60, "critical", "El cartucho fotoconductor ha llegado al final de su vida útil")] // parada: crítica igual
+    [InlineData(3, "media-low-warning", 83, "warning", "Papel casi agotado")]
     [InlineData(5, "media-empty-error", 83, "critical", "Sin papel en la bandeja")]
     [InlineData(3, "media-jam", 83, "critical", "Atasco de papel")]     // sin sufijo: error (RFC 8011)
     [InlineData(3, "toner-low-report", 83, "healthy", "Lista")]        // -report: nada

@@ -134,6 +134,61 @@ public sealed class PrintJobsControllerTests : IntegrationTestBase
     private sealed record FilaCola(Guid JobId, DateTimeOffset? LastRequeuedAtUtc);
 
     /// <summary>
+    /// Orden por columna (ERP_SERCA c_88 D-88.23): ascendente, con «-» descendente; vacío, el de siempre;
+    /// otro valor, 400. El estado, en el orden del enum (se guarda como texto): un estado nuevo sin su
+    /// sitio en el CASE rompe esta prueba.
+    /// </summary>
+    [Fact]
+    public async Task GetQueue_OrdenaPorLaColumnaPedida()
+    {
+        await Factory.ResetDatabaseAsync();
+        var estados = Enum.GetValues<PrintJobStatus>();
+        var ids = new List<Guid>();
+        foreach (var _ in estados) ids.Add(await CreatePendingJobAsync());
+        using (var scope = Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ImpresorasDbContext>();
+            // Al revés de su orden de llegada, para que no salga bien por casualidad.
+            for (var i = 0; i < estados.Length; i++)
+                (await db.PrintJobs.FindAsync(ids[i]))!.Status = estados[estados.Length - 1 - i];
+            await db.SaveChangesAsync();
+        }
+        async Task<Guid[]> Cola(string orden) =>
+            (await Client.GetFromJsonAsync<List<FilaCola>>($"/api/printjobs?limit=50&orderBy={orden}"))!
+                .Select(x => x.JobId).ToArray();
+        var porEstado = Enumerable.Range(0, estados.Length).Select(i => ids[estados.Length - 1 - i]).ToArray();
+
+        Assert.Equal(porEstado, await Cola("status"));
+        Assert.Equal(porEstado.Reverse(), await Cola("-status"));
+        Assert.Equal(await Cola("-time"), await Cola(""));
+        Assert.Equal(HttpStatusCode.BadRequest, (await Client.GetAsync("/api/printjobs?orderBy=cualquiera")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Client.GetAsync("/api/printjobs?orderBy=--time")).StatusCode);
+    }
+
+    /// <summary>Sin impresora o sin número de documento, siempre al final, en los dos sentidos.</summary>
+    [Fact]
+    public async Task GetQueue_OrdenarDejaLosNulosAlFinal()
+    {
+        await Factory.ResetDatabaseAsync();
+        var conImpresora = await CreatePendingJobAsync();
+        var sinImpresora = await CreatePendingJobAsync();
+        var printerId = (await CreatePrinterAsync()).PrinterId;
+        using (var scope = Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ImpresorasDbContext>();
+            var con = (await db.PrintJobs.FindAsync(conImpresora))!;
+            con.PrinterId = printerId;
+            con.NumDocumento = 125;
+            await db.SaveChangesAsync();
+        }
+        async Task<Guid> Ultimo(string orden) =>
+            (await Client.GetFromJsonAsync<List<FilaCola>>($"/api/printjobs?orderBy={orden}"))![^1].JobId;
+
+        foreach (var orden in new[] { "printer", "-printer", "document", "-document" })
+            Assert.Equal(sinImpresora, await Ultimo(orden));
+    }
+
+    /// <summary>
     /// Búsqueda avanzada de la cola: fechas (días enteros de la zona de negocio, sobre la última vez
     /// que se mandó imprimir), varias impresoras y varios tipos de documento, combinables.
     /// </summary>

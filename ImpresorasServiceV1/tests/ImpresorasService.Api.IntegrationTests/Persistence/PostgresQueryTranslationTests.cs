@@ -59,6 +59,43 @@ public sealed class PostgresQueryTranslationTests
     }
 
     [Fact]
+    public void OrdenDeLaCola_TranslatesOnPostgres()
+    {
+        using var db = PostgresContext();
+
+        // Mismas formas que el orderBy de GET /api/printjobs (ERP_SERCA c_88 D-88.23): sobre la proyección
+        // con el LEFT JOIN de la impresora, los nulos al final, el CASE sobre el estado guardado como texto
+        // y el COALESCE de la hora con el id de desempate.
+        var proyeccion =
+            from job in db.PrintJobs.AsNoTracking()
+            join printer in db.Printers.AsNoTracking()
+                on job.PrinterId equals (int?)printer.PrinterId into printerJoin
+            from printer in printerJoin.DefaultIfEmpty()
+            select new
+            {
+                job.JobId,
+                job.Status,
+                job.NumDocumento,
+                PrinterName = printer == null ? null : printer.PrinterName,
+                job.CreatedAtUtc,
+                job.LastRequeuedAtUtc,
+            };
+        var sql = proyeccion
+            .OrderBy(x => x.PrinterName == null)
+            .ThenByDescending(x => x.PrinterName)
+            .ThenByDescending(x => x.Status == PrintJobStatus.Pending ? 0 : x.Status == PrintJobStatus.ErrorFinal ? 8 : 9)
+            .ThenByDescending(x => x.LastRequeuedAtUtc ?? x.CreatedAtUtc)
+            .ThenBy(x => x.JobId)
+            .Skip(50)
+            .Take(50)
+            .ToQueryString();
+
+        Assert.Contains("CASE", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("COALESCE", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("'Pending'", sql, StringComparison.Ordinal); // el estado, como texto
+    }
+
+    [Fact]
     public void FailedWithoutRetryCurrentPredicate_TranslatesOnPostgres()
     {
         using var db = PostgresContext();

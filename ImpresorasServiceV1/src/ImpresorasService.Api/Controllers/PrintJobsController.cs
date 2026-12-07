@@ -53,7 +53,8 @@ public class PrintJobsController : ControllerBase
         [FromQuery] string? documentTypes,
         [FromQuery] string? marks,
         CancellationToken cancellationToken,
-        [FromQuery] int? numDocumento = null)
+        [FromQuery] int? numDocumento = null,
+        [FromQuery] string? orderBy = null)
     {
         // Búsqueda avanzada (27/10/2026). Listas separadas por comas, como las manda la web.
         int[]? impresoras = null;
@@ -77,6 +78,13 @@ public class PrintJobsController : ControllerBase
             return BadRequest(new { error = $"marks: una o varias de {string.Join(", ", Marcas)}." });
         if (fromDate > toDate)
             return BadRequest(new { error = "La fecha desde no puede ser posterior a la fecha hasta." });
+        // Orden por columna (ERP_SERCA c_88 D-88.23): con «-» delante, de mayor a menor. Sin él (o vacío, como
+        // los demás parámetros), la última vez que se mandó imprimir, lo más reciente primero (el de siempre).
+        var orden = string.IsNullOrWhiteSpace(orderBy) ? null : orderBy.Trim();
+        var descendente = orden is null || orden.StartsWith('-');
+        var campoOrden = orden is null ? "time" : orden.StartsWith('-') ? orden[1..] : orden;
+        if (!OrdenesCola.Contains(campoOrden))
+            return BadRequest(new { error = $"orderBy: uno de {string.Join(", ", OrdenesCola)}, con «-» delante para descendente." });
 
         IQueryable<PrintJob> query = _dbContext.PrintJobs.AsNoTracking();
         // Quién desvió, como en el detalle: solo quien puede verlo.
@@ -155,10 +163,6 @@ public class PrintJobsController : ControllerBase
             join printer in _dbContext.Printers.AsNoTracking()
                 on job.PrinterId equals (int?)printer.PrinterId into printerJoin
             from printer in printerJoin.DefaultIfEmpty()
-            // Por la última vez que se mandó imprimir: un reintento o una reimpresión sube arriba
-            // aunque aún no haya salido, y no se pierde entre lo que llegó después (27/10/2026).
-            // Mismo COALESCE que el índice ix_printer_print_job_orden_cola.
-            orderby (job.LastRequeuedAtUtc ?? job.CreatedAtUtc) descending
             select new
             {
                 job.JobId,
@@ -236,10 +240,42 @@ public class PrintJobsController : ControllerBase
                         .FirstOrDefault()
             };
 
+        // Por defecto, por la última vez que se mandó imprimir: un reintento o una reimpresión sube arriba
+        // aunque aún no haya salido, y no se pierde entre lo que llegó después (27/10/2026). Mismo COALESCE
+        // que el índice ix_printer_print_job_orden_cola, y sin nada más detrás: con otra clave el índice ya no
+        // basta y PostgreSQL 11 (producción) ordenaría la tabla entera. Por otra columna (la pide quien la
+        // pulsa), con esa hora y el id de desempate para que las páginas no se solapen. Los nulos (trabajos
+        // sin número o sin impresora), siempre al final: PostgreSQL y SQLite los ponen en sitios distintos.
+        var orderedQuery = campoOrden switch
+        {
+            "document" => Despues(Despues(projectedQuery.OrderBy(x => x.NumDocumento == null),
+                x => x.NumDocumento, descendente), x => x.ExternalJobId, descendente),
+            "store" => Ordenar(projectedQuery, x => x.StoreId, descendente),
+            // El estado se guarda como texto: por el orden del ciclo (el del enum), no por el alfabeto.
+            "status" => Ordenar(projectedQuery, x =>
+                x.Status == PrintJobStatus.Pending ? 0
+                : x.Status == PrintJobStatus.Routed ? 1
+                : x.Status == PrintJobStatus.Printing ? 2
+                : x.Status == PrintJobStatus.SpoolAccepted ? 3
+                : x.Status == PrintJobStatus.PrintedConfirmed ? 4
+                : x.Status == PrintJobStatus.PrintedUnknown ? 5
+                : x.Status == PrintJobStatus.RetryScheduled ? 6
+                : x.Status == PrintJobStatus.Cancelled ? 7
+                : x.Status == PrintJobStatus.ErrorFinal ? 8
+                : 9, descendente),
+            "printer" => Despues(projectedQuery.OrderBy(x => x.PrinterName == null),
+                x => x.PrinterName, descendente),
+            _ => Ordenar(projectedQuery, x => x.LastRequeuedAtUtc ?? x.CreatedAtUtc, descendente),
+        };
+        if (campoOrden != "time")
+            orderedQuery = orderedQuery
+                .ThenByDescending(x => x.LastRequeuedAtUtc ?? x.CreatedAtUtc)
+                .ThenBy(x => x.JobId);
+
         if (includeTotal == true)
         {
             var total = await query.CountAsync(cancellationToken);
-            var pagedResults = await projectedQuery
+            var pagedResults = await orderedQuery
                 .Skip((safePage - 1) * safeLimit)
                 .Take(safeLimit)
                 .ToListAsync(cancellationToken);
@@ -253,7 +289,7 @@ public class PrintJobsController : ControllerBase
             });
         }
 
-        var results = (await projectedQuery
+        var results = (await orderedQuery
             .Take(safeLimit)
             .ToListAsync(cancellationToken))
             .Cast<object>()
@@ -265,6 +301,17 @@ public class PrintJobsController : ControllerBase
     // Las marcas de la cola: desviado a la reserva, reimpreso desde «sin confirmar» (posible copia), reimpreso
     // algo que sí había salido y reenviado a mano tras un error.
     private static readonly string[] Marcas = ["reserva", "copia", "reimpreso", "reintento"];
+
+    // Columnas por las que se puede ordenar la cola (orderBy): documento, tienda, estado, impresora y hora.
+    private static readonly string[] OrdenesCola = ["document", "store", "status", "printer", "time"];
+
+    private static IOrderedQueryable<T> Ordenar<T, TClave>(
+        IQueryable<T> q, System.Linq.Expressions.Expression<Func<T, TClave>> clave, bool descendente) =>
+        descendente ? q.OrderByDescending(clave) : q.OrderBy(clave);
+
+    private static IOrderedQueryable<T> Despues<T, TClave>(
+        IOrderedQueryable<T> q, System.Linq.Expressions.Expression<Func<T, TClave>> clave, bool descendente) =>
+        descendente ? q.ThenByDescending(clave) : q.ThenBy(clave);
 
     /// <summary>
     /// Detalle de un trabajo (ERP_SERCA, 11/11/2026): sus datos y su historia entera, evento a evento. Quién
