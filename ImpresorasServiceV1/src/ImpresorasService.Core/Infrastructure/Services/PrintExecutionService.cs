@@ -77,7 +77,8 @@ public sealed class PrintExecutionService : IPrintExecutionService
             .OrderBy(j => j.NextRetryAtUtc ?? j.CreatedAtUtc)
             .ThenBy(j => j.CreatedAtUtc)
             .Take(batchSize)
-            .Select(j => new TrabajoElegible(j.JobId, j.PrinterId, j.Status, j.StoreId, j.DocumentType, j.Channel))
+            .Select(j => new TrabajoElegible(j.JobId, j.PrinterId, j.Status, j.StoreId, j.DocumentType, j.Channel,
+                j.TargetPrinterId))
             .ToListAsync(cancellationToken);
         return eligible;
     }
@@ -92,7 +93,8 @@ public sealed class PrintExecutionService : IPrintExecutionService
             // Rescate de Pending huérfanos: la ingesta los insertó pero el routing lanzó excepción.
             if (item.Status == PrintJobStatus.Pending)
             {
-                if (await RescuePendingJobAsync(item.JobId, item.StoreId, item.DocumentType, item.Channel, cancellationToken))
+                if (await RescuePendingJobAsync(item.JobId, item.StoreId, item.DocumentType, item.Channel,
+                        item.TargetPrinterId, cancellationToken))
                     processed++;
                 continue;
             }
@@ -105,7 +107,7 @@ public sealed class PrintExecutionService : IPrintExecutionService
             else
             {
                 // Auto-curación: si el job está en Routed pero sin PrinterId, intentamos resolverlo.
-                var resolved = await _routingResolver.ResolvePrinterAsync(
+                var resolved = item.TargetPrinterId ?? await _routingResolver.ResolvePrinterAsync(
                     item.StoreId,
                     item.DocumentType,
                     item.Channel,
@@ -448,9 +450,9 @@ public sealed class PrintExecutionService : IPrintExecutionService
     }
 
     private async Task<bool> RescuePendingJobAsync(
-        Guid jobId, int storeId, string documentType, string channel, CancellationToken ct)
+        Guid jobId, int storeId, string documentType, string channel, int? targetPrinterId, CancellationToken ct)
     {
-        var resolved = await _routingResolver.ResolvePrinterAsync(storeId, documentType, channel, ct);
+        var resolved = targetPrinterId ?? await _routingResolver.ResolvePrinterAsync(storeId, documentType, channel, ct);
 
         if (resolved is null)
         {

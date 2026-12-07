@@ -4,7 +4,8 @@ namespace ImpresorasService.Application.Abstractions;
 
 /// <summary>Un trabajo listo para procesar, tal como lo eligió el lote.</summary>
 public sealed record TrabajoElegible(
-    Guid JobId, int? PrinterId, PrintJobStatus Status, int StoreId, string DocumentType, string Channel);
+    Guid JobId, int? PrinterId, PrintJobStatus Status, int StoreId, string DocumentType, string Channel,
+    int? TargetPrinterId = null);
 
 /// <summary>
 /// Servicio que procesa jobs en estado Routed/RetryScheduled y los envía al spooler.

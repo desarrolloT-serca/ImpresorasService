@@ -100,13 +100,13 @@ CREATE TABLE printer_channel_department (
     channel varchar(40) NOT NULL REFERENCES printer_channel (code)
 );
 INSERT INTO printer_document_type (code, name) VALUES
-    ('A', 'Albarán'), ('P', 'Presupuesto'), ('C', 'Contado'), ('T', 'Traspaso'), ('AB', 'Abono');
+    ('A', 'Albarán'), ('P', 'Presupuesto'), ('C', 'Contado'), ('T', 'Traspaso'), ('AB', 'Abono'), ('L', 'Listado');
 INSERT INTO printer_channel (code, name, is_active) VALUES
     ('AD360', 'AD360', TRUE), ('CALLCENTER', 'Call Center', TRUE), ('CARROCERIA', 'Carrocería', TRUE),
     ('TIENDA', 'Tienda', TRUE), ('GENERAL', 'General', TRUE), ('DEFAULT', 'Sin canal (transitorio)', FALSE);
 INSERT INTO printer_source_system (code, name, is_active) VALUES
     ('ERPWEB', 'ERP web', TRUE), ('ERPPB', 'ERP antiguo', TRUE), ('AD360', 'AD360', TRUE),
-    ('PRUEBA', 'Pruebas', TRUE), ('ERP', 'ERP (transitorio)', FALSE);
+    ('PRUEBA', 'Pruebas', TRUE), ('ERP', 'ERP (transitorio)', FALSE), ('GENERADOR', 'Generador de informes', TRUE);
 INSERT INTO printer_channel_department (cod_dep, channel) VALUES
     (113, 'CALLCENTER'), (17, 'CARROCERIA'),
     (1, 'TIENDA'), (2, 'TIENDA'), (3, 'TIENDA'), (5, 'TIENDA'), (10, 'TIENDA'), (11, 'TIENDA');
@@ -150,6 +150,8 @@ CREATE TABLE printer_source_print_job (
     cod_emp smallint,
     num_documento integer,
     papel varchar(80),
+    -- Impresora fija, sin reglas (listados del generador, c_88 D-88.22). Null: por reglas.
+    printer_id integer CONSTRAINT fk_printer_source_print_job_printer REFERENCES printer_printer (printer_id),
     pdf_blob bytea,
     pdf_url text,
     created_at_utc timestamptz NOT NULL DEFAULT now(),
@@ -190,6 +192,8 @@ CREATE TABLE printer_print_job (
     last_requeued_at_utc timestamptz,
     -- De qué impresora se desvió a la reserva (ERP_SERCA docs/75); el detalle, en el evento DIVERTED.
     diverted_from_printer_id integer,
+    -- La impresora fija que pidió el origen (c_88, D-88.22): enrutado, reintento y reimpresión van a ella.
+    target_printer_id integer,
     -- Del ERP, no del servicio: cuando el ERP web puso las marcas del documento tras confirmar la impresora
     -- (ERP_SERCA docs/impresion/c_88, D-88.8; sql/03 paso 41). El servicio no la lee ni la escribe.
     erp_marcado_utc timestamptz,

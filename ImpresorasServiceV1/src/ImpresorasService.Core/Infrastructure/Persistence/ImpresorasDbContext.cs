@@ -189,6 +189,7 @@ public class ImpresorasDbContext : DbContext
             entity.Property(x => x.UpdatedAtUtc).HasColumnName("updated_at_utc");
             entity.Property(x => x.LastRequeuedAtUtc).HasColumnName("last_requeued_at_utc");
             entity.Property(x => x.DivertedFromPrinterId).HasColumnName("diverted_from_printer_id");
+            entity.Property(x => x.TargetPrinterId).HasColumnName("target_printer_id");
             entity.Property(x => x.CodEmp).HasColumnName("cod_emp");
             entity.Property(x => x.NumDocumento).HasColumnName("num_documento");
             entity.Property(x => x.Papel).HasColumnName("papel").HasMaxLength(80);
@@ -260,6 +261,7 @@ public class ImpresorasDbContext : DbContext
             entity.Property(x => x.CodEmp).HasColumnName("cod_emp");
             entity.Property(x => x.NumDocumento).HasColumnName("num_documento");
             entity.Property(x => x.Papel).HasColumnName("papel").HasMaxLength(80);
+            entity.Property(x => x.PrinterId).HasColumnName("printer_id");
             entity.Property(x => x.SourceSystem).HasMaxLength(50).IsRequired();
             entity.Property(x => x.ExternalJobId).HasMaxLength(120).IsRequired();
             entity.Property(x => x.DocumentType).HasMaxLength(80).IsRequired();
