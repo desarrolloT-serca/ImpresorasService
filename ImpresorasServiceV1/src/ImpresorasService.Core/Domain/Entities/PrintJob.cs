@@ -34,4 +34,7 @@ public class PrintJob
     // Si se desvió a la reserva (ERP_SERCA docs/75), la impresora de la que vino; el detalle, en el
     // evento DIVERTED. Null si nunca se desvió.
     public int? DivertedFromPrinterId { get; set; }
+    // Impresora fija que pidió el origen (ERP_SERCA c_88, D-88.22): el enrutado, el reintento y la
+    // reimpresión van a ella sin mirar las reglas. Null: por reglas, como siempre.
+    public int? TargetPrinterId { get; set; }
 }

@@ -83,7 +83,7 @@ public class RoutingService : IRoutingService
             .Select(x => new PrintJob
             {
                 JobId = x.JobId, Status = x.Status, PrinterId = x.PrinterId, StoreId = x.StoreId,
-                DocumentType = x.DocumentType, Channel = x.Channel
+                DocumentType = x.DocumentType, Channel = x.Channel, TargetPrinterId = x.TargetPrinterId
             })
             .FirstOrDefaultAsync(cancellationToken)
         ?? throw new KeyNotFoundException($"Job {jobId} no encontrado.");
@@ -189,7 +189,8 @@ public class RoutingService : IRoutingService
 
     private async Task<RouteResult> TryRouteJobInternalAsync(PrintJob job, CancellationToken cancellationToken)
     {
-        var printerId = await _resolver.ResolvePrinterAsync(
+        // Impresora fija del origen (D-88.22): sin reglas, también al reintentar o reimprimir.
+        var printerId = job.TargetPrinterId ?? await _resolver.ResolvePrinterAsync(
             job.StoreId,
             job.DocumentType,
             job.Channel,
@@ -249,7 +250,7 @@ public class RoutingService : IRoutingService
         for (int i = 0; i < jobs.Count; i++)
         {
             var job = jobs[i];
-            var printerId = printerIds[i];
+            var printerId = job.TargetPrinterId ?? printerIds[i];
 
             if (printerId is null)
             {

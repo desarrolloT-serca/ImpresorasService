@@ -12,6 +12,8 @@ public class SourcePrintJobRecord
     public short? CodEmp { get; set; }
     public int? NumDocumento { get; set; }
     public string? Papel { get; set; }
+    // Impresora fija (listados del generador, ERP_SERCA c_88 D-88.22): sin reglas. Null: por reglas.
+    public int? PrinterId { get; set; }
     /// <summary>
     /// Nullable desde que existe la retencion: una vez procesada la fila, el barrido libera el
     /// blob y conserva el resto. Las filas sin procesar SIEMPRE lo tienen — la ingesta no las

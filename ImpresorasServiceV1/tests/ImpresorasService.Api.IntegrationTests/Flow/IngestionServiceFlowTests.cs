@@ -327,6 +327,52 @@ public sealed class IngestionServiceFlowTests
         Assert.True(sourceAfter.IsProcessed);
     }
 
+    // Impresora fija del origen (listados del generador, ERP_SERCA c_88 D-88.22): sin reglas, a esa
+    // impresora; y la reimpresión vuelve a ella, no a las reglas.
+    [Fact]
+    public async Task IngestBatchAsync_WithFixedPrinter_RoutesThereWithoutRulesAndReprintKeepsIt()
+    {
+        using var setup = SqliteTestDbHelper.CreateOpenSqliteInMemory();
+        var db = setup.Db;
+        var now = DateTimeOffset.UtcNow;
+
+        db.Printers.Add(new Printer
+        {
+            PrinterId = 14, PrinterName = "Listados", SpoolQueue = "\\\\srv\\q14", StoreId = 6,
+            IsActive = true, CreatedAtUtc = now, UpdatedAtUtc = now
+        });
+        await db.SaveChangesAsync();
+
+        var adapter = new StaticJobSourceAdapter(db, new[]
+        {
+            new IncomingPrintJob(
+                SourceJobId: 103L, SourceSystem: "GENERADOR", ExternalJobId: "ventas-diarias-202612070800-14",
+                StoreId: 6, DocumentType: "L", Channel: "DEFAULT", PdfBlob: MinimalPdf.Bytes,
+                CreatedAtUtc: now, PrinterId: 14)
+        });
+        var routingService = new RoutingService(db, new RoutingResolver(db));
+        var ingestion = new IngestionService(
+            jobSourceAdapter: adapter,
+            printJobRepository: new PrintJobRepository(db),
+            routingService: routingService,
+            logger: NullLogger<IngestionService>.Instance,
+            timeProvider: TimeProvider.System);
+
+        Assert.Equal(1, await ingestion.IngestBatchAsync(batchSize: 10, CancellationToken.None));
+
+        var job = await db.PrintJobs.AsNoTracking().SingleAsync(j => j.ExternalJobId == "ventas-diarias-202612070800-14");
+        Assert.Equal(PrintJobStatus.Routed, job.Status);
+        Assert.Equal(14, job.PrinterId);
+        Assert.Equal(14, job.TargetPrinterId);
+
+        await db.PrintJobs.Where(j => j.JobId == job.JobId)
+            .ExecuteUpdateAsync(s => s.SetProperty(j => j.Status, PrintJobStatus.PrintedConfirmed));
+        var reprint = await routingService.ReprintAsync(job.JobId, "PERDIDO", null, "test");
+
+        Assert.True(reprint.Success);
+        Assert.Equal(14, reprint.PrinterId);
+    }
+
     [Fact]
     public async Task IngestBatchAsync_WhenPersistenceFails_DoesNotMarkSourceProcessed()
     {

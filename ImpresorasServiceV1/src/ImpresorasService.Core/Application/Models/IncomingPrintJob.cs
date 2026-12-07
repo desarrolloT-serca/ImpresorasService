@@ -16,5 +16,7 @@ public sealed record IncomingPrintJob(
     // El documento del ERP (ERP_SERCA docs/impresion/c_88, D-88.4); null en las pruebas.
     short? CodEmp = null,
     int? NumDocumento = null,
-    string? Papel = null
+    string? Papel = null,
+    // Impresora fija (D-88.22); null: por reglas.
+    int? PrinterId = null
 );

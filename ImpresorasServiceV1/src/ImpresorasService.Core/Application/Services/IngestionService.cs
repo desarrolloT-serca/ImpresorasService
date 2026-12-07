@@ -129,6 +129,7 @@ public class IngestionService
                 CodEmp = sourceJob.CodEmp,
                 NumDocumento = sourceJob.NumDocumento,
                 Papel = sourceJob.Papel,
+                TargetPrinterId = sourceJob.PrinterId,
                 PdfBlob = pdfFailed || waiting ? null : sourceJob.PdfBlob,
                 PdfSha256 = pdfFailed || waiting ? string.Empty : ComputeSha256(sourceJob.PdfBlob),
                 Status = waiting ? PrintJobStatus.RetryScheduled

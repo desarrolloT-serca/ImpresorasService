@@ -153,7 +153,8 @@ public class ErpJobSourceAdapter : IJobSourceAdapter
                 PdfRetrying: pdfRetrying,
                 CodEmp: row.CodEmp,
                 NumDocumento: row.NumDocumento,
-                Papel: row.Papel));
+                Papel: row.Papel,
+                PrinterId: row.PrinterId));
         }
 
         _logger.LogInformation("Ingesta ERP: reclamados {Count} trabajos pendientes.", jobs.Count);
