@@ -101,6 +101,9 @@ public class DashboardController : ControllerBase
             received = storeRows.Sum(r => r.Received),
             printed = printedRows.Count,
             failed = failedRows.Count,
+            // De esos, los que acabaron saliendo (ahora en un estado impreso): el resto no salió o se
+            // canceló. Parte «Con fallos» del ERP (ERP_SERCA c_88 D-88.23).
+            failedRecovered = failedRows.Count(f => f.Salio),
             reprints,
             queueCurrent = storeRows.Sum(r => r.QueuedCurrent),
             failedWithoutRetryCurrent = storeRows.Sum(r => r.FailedWithoutRetryCurrent),
@@ -495,22 +498,24 @@ public class DashboardController : ControllerBase
         var printed = await _dbContext.PrintJobEvents
             .Where(e => e.NewStatus != null && DashboardPrintJobPredicates.PrintedStatuses.Contains(e.NewStatus.Value))
             .Join(jobsScope, e => e.JobId, j => j.JobId,
-                (e, j) => new { e.JobId, j.StoreId, j.AttemptCount, e.OccurredAtUtc })
-            .GroupBy(x => new { x.JobId, x.StoreId, x.AttemptCount })
-            .Select(g => new { g.Key.JobId, g.Key.StoreId, g.Key.AttemptCount, FirstPrintedAtUtc = g.Min(x => x.OccurredAtUtc) })
+                (e, j) => new { e.JobId, j.StoreId, j.AttemptCount, j.Status, e.OccurredAtUtc })
+            .GroupBy(x => new { x.JobId, x.StoreId, x.AttemptCount, x.Status })
+            .Select(g => new { g.Key.JobId, g.Key.StoreId, g.Key.AttemptCount, g.Key.Status, FirstPrintedAtUtc = g.Min(x => x.OccurredAtUtc) })
             .Where(x => x.FirstPrintedAtUtc >= fromUtc && x.FirstPrintedAtUtc <= now)
-            .Select(x => new PrintedJobRow(x.JobId, x.StoreId, x.AttemptCount))
+            .Select(x => new PrintedJobRow(x.JobId, x.StoreId, x.AttemptCount,
+                DashboardPrintJobPredicates.PrintedStatuses.Contains(x.Status)))
             .ToListAsync(cancellationToken);
 
         var errorOrRetry = await _dbContext.PrintJobEvents
             .Where(e => (e.NewStatus == PrintJobStatus.ErrorFinal || e.NewStatus == PrintJobStatus.RetryScheduled)
                         && e.OccurredAtUtc >= fromUtc && e.OccurredAtUtc <= now)
-            .Join(jobsScope, e => e.JobId, j => j.JobId, (e, j) => new FailedJobRow(e.JobId, j.StoreId))
+            .Join(jobsScope, e => e.JobId, j => j.JobId, (e, j) => new FailedJobRow(e.JobId, j.StoreId,
+                DashboardPrintJobPredicates.PrintedStatuses.Contains(j.Status)))
             .Distinct()
             .ToListAsync(cancellationToken);
 
         var failed = errorOrRetry
-            .Concat(printed.Where(p => p.AttemptCount > 1).Select(p => new FailedJobRow(p.JobId, p.StoreId)))
+            .Concat(printed.Where(p => p.AttemptCount > 1).Select(p => new FailedJobRow(p.JobId, p.StoreId, p.Salio)))
             .GroupBy(x => x.JobId)
             .Select(g => g.First())
             .ToList();
@@ -518,8 +523,9 @@ public class DashboardController : ControllerBase
         return (printed, failed);
     }
 
-    private sealed record PrintedJobRow(Guid JobId, int StoreId, int AttemptCount);
-    private sealed record FailedJobRow(Guid JobId, int StoreId);
+    // Salio: el trabajo está ahora en un estado impreso (failedRecovered).
+    private sealed record PrintedJobRow(Guid JobId, int StoreId, int AttemptCount, bool Salio);
+    private sealed record FailedJobRow(Guid JobId, int StoreId, bool Salio);
 
     private async Task<(List<StoreDashboardRow> Rows, List<StoreAlert> Alerts)> BuildStoreRowsAsync(
         IQueryable<Domain.Entities.Store> stores,

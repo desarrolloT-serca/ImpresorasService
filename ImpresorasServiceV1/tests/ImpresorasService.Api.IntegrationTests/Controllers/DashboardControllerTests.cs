@@ -22,6 +22,38 @@ public sealed class DashboardControllerTests : IntegrationTestBase
     }
 
     [Fact]
+    public async Task GetOverview_FailedRecovered_CuentaLosConFallosQueAcabaronSaliendo()
+    {
+        // El escenario trae un ErrorFinal (con fallos, no salió); se añaden uno impreso al segundo
+        // intento y otro que pasó por RetryScheduled y ya está impreso (con fallos, salieron).
+        await SeedDashboardScenarioAsync();
+        using (var scope = Factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<ImpresorasDbContext>();
+            var now = DateTimeOffset.UtcNow;
+            AddJobWithEvent(db, MakeJob(now, PrintJobStatus.PrintedConfirmed, attemptCount: 2));
+            var reintentado = MakeJob(now, PrintJobStatus.PrintedConfirmed, attemptCount: 1);
+            AddJobWithEvent(db, reintentado);
+            db.PrintJobEvents.Add(new PrintJobEvent
+            {
+                JobId = reintentado.JobId,
+                EventType = "StatusChanged",
+                NewStatus = PrintJobStatus.RetryScheduled,
+                ActorType = "system",
+                OccurredAtUtc = now.AddSeconds(-30)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var response = await Client.GetAsync($"/api/dashboard/overview?window=today&storeId={DashboardTestStoreId}");
+
+        response.EnsureSuccessStatusCode();
+        var kpis = (await ReadAsJsonAsync<DashboardOverviewResponse>(response))!.Kpis!;
+        Assert.Equal(3, kpis.Failed);
+        Assert.Equal(2, kpis.FailedRecovered);
+    }
+
+    [Fact]
     public async Task GetOverview_WithSeededData_ReturnsExpectedKpis()
     {
         await SeedDashboardScenarioAsync();
@@ -717,6 +749,7 @@ public sealed class DashboardControllerTests : IntegrationTestBase
         public int Received { get; set; }
         public int Printed { get; set; }
         public int Failed { get; set; }
+        public int FailedRecovered { get; set; }
         public int QueueCurrent { get; set; }
         public int FailedWithoutRetryCurrent { get; set; }
         public int ActivePrinters { get; set; }
